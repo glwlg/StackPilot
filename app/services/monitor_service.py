@@ -1,0 +1,319 @@
+from __future__ import annotations
+
+import platform
+from pathlib import Path
+from typing import Any
+
+import psutil
+
+from app.core.config import settings
+from app.services.docker_service import docker_summary, list_containers
+
+
+def system_snapshot() -> dict[str, Any]:
+    memory = psutil.virtual_memory()
+    disk = psutil.disk_usage("/")
+    net = psutil.net_io_counters()
+    boot_time = psutil.boot_time()
+    try:
+        load = psutil.getloadavg()
+    except (AttributeError, OSError):
+        load = (0.0, 0.0, 0.0)
+    return {
+        "hostname": platform.node() or "localhost",
+        "os": f"{platform.system()} {platform.release()}".strip(),
+        "arch": platform.machine(),
+        "cpu_percent": psutil.cpu_percent(interval=0.2),
+        "cpu_count": psutil.cpu_count() or 0,
+        "load": [round(value, 2) for value in load],
+        "memory": {
+            "total": memory.total,
+            "used": memory.used,
+            "percent": memory.percent,
+        },
+        "disk": {
+            "total": disk.total,
+            "used": disk.used,
+            "percent": disk.percent,
+        },
+        "network": {
+            "bytes_sent": net.bytes_sent,
+            "bytes_recv": net.bytes_recv,
+        },
+        "boot_time": boot_time,
+    }
+
+
+def monitoring_payload(*, include_container_stats: bool = True) -> dict[str, Any]:
+    containers = list_containers(all_containers=True, include_stats=include_container_stats)
+    top_containers = sorted(
+        containers,
+        key=lambda item: item.get("stats", {}).get("memory_usage") or 0,
+        reverse=True,
+    )[:8]
+    return {
+        "system": system_snapshot(),
+        "docker": docker_summary(),
+        "temperatures": temperature_sensors(),
+        "power": power_status(),
+        "disks": disk_health(),
+        "services": service_statuses(),
+        "top_containers": top_containers,
+        "top_processes": process_rankings(),
+        "alerts": build_alerts(containers),
+    }
+
+
+def process_rankings(limit: int = 8) -> list[dict[str, Any]]:
+    host_proc = Path(settings.host_proc_dir) if settings.host_proc_dir else None
+    if host_proc and host_proc.exists():
+        return host_process_rankings(host_proc, limit)
+    rows: list[dict[str, Any]] = []
+    for process in psutil.process_iter(["pid", "name", "username", "cpu_percent", "memory_percent", "status"]):
+        try:
+            info = process.info
+            rows.append(
+                {
+                    "pid": info.get("pid"),
+                    "name": info.get("name") or "--",
+                    "user": info.get("username") or "--",
+                    "status": info.get("status") or "--",
+                    "cpu_percent": round(float(info.get("cpu_percent") or 0), 2),
+                    "memory_percent": round(float(info.get("memory_percent") or 0), 2),
+                }
+            )
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return sorted(rows, key=lambda item: (item["memory_percent"], item["cpu_percent"]), reverse=True)[:limit]
+
+
+def host_process_rankings(proc_dir: Path, limit: int) -> list[dict[str, Any]]:
+    memory_total = host_memory_total(proc_dir)
+    rows: list[dict[str, Any]] = []
+    for item in proc_dir.iterdir():
+        if not item.name.isdigit():
+            continue
+        status_path = item / "status"
+        try:
+            status_data = parse_proc_status(status_path)
+            rss = int(status_data.get("VmRSS", "0").split()[0]) * 1024 if status_data.get("VmRSS") else 0
+            rows.append(
+                {
+                    "pid": int(item.name),
+                    "name": status_data.get("Name") or "--",
+                    "user": status_data.get("Uid", "--").split()[0],
+                    "status": status_data.get("State", "--").split()[0],
+                    "cpu_percent": 0,
+                    "memory_percent": round((rss / memory_total) * 100, 2) if memory_total else 0,
+                }
+            )
+        except (OSError, ValueError):
+            continue
+    return sorted(rows, key=lambda row: row["memory_percent"], reverse=True)[:limit]
+
+
+def host_memory_total(proc_dir: Path) -> int:
+    try:
+        for line in (proc_dir / "meminfo").read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        return 0
+    return 0
+
+
+def parse_proc_status(path: Path) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        result[key] = value.strip()
+    return result
+
+
+def build_alerts(containers: list[dict[str, Any]]) -> list[dict[str, str]]:
+    alerts: list[dict[str, str]] = []
+    for container in containers:
+        if container["status"] not in {"running", "created"}:
+            alerts.append(
+                {
+                    "level": "warning",
+                    "title": f"{container['name']} 未运行",
+                    "message": f"当前状态：{container['status']}",
+                }
+            )
+        if container.get("health") == "unhealthy":
+            alerts.append(
+                {
+                    "level": "critical",
+                    "title": f"{container['name']} 健康检查失败",
+                    "message": "容器报告 unhealthy",
+                }
+            )
+    return alerts[:10]
+
+
+def temperature_sensors() -> list[dict[str, Any]]:
+    sys_dir = Path(settings.host_sys_dir) if settings.host_sys_dir else None
+    if sys_dir is None or not sys_dir.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    thermal_dir = sys_dir / "class" / "thermal"
+    if thermal_dir.exists():
+        for zone in sorted(thermal_dir.glob("thermal_zone*")):
+            temp = _temperature_value(_read_text(zone / "temp"))
+            if temp is None:
+                continue
+            rows.append(
+                {
+                    "name": _read_text(zone / "type") or zone.name,
+                    "value": temp,
+                    "source": zone.name,
+                    "status": _temperature_status(temp),
+                }
+            )
+    hwmon_dir = sys_dir / "class" / "hwmon"
+    if hwmon_dir.exists():
+        for chip in sorted(hwmon_dir.glob("hwmon*")):
+            chip_name = _read_text(chip / "name") or chip.name
+            for item in sorted(chip.glob("temp*_input")):
+                temp = _temperature_value(_read_text(item))
+                if temp is None:
+                    continue
+                label = _read_text(item.with_name(item.name.replace("_input", "_label"))) or chip_name
+                rows.append(
+                    {
+                        "name": label,
+                        "value": temp,
+                        "source": chip_name,
+                        "status": _temperature_status(temp),
+                    }
+                )
+    return rows[:24]
+
+
+def power_status() -> list[dict[str, Any]]:
+    sys_dir = Path(settings.host_sys_dir) if settings.host_sys_dir else None
+    if sys_dir is None or not sys_dir.exists():
+        return []
+    power_dir = sys_dir / "class" / "power_supply"
+    if not power_dir.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    for item in sorted(power_dir.iterdir()):
+        if not item.is_dir():
+            continue
+        status_value = _read_text(item / "status") or "unknown"
+        capacity = _read_text(item / "capacity")
+        rows.append(
+            {
+                "name": item.name,
+                "type": _read_text(item / "type") or "power",
+                "status": status_value,
+                "capacity": int(capacity) if capacity and capacity.isdigit() else None,
+                "online": _read_text(item / "online"),
+            }
+        )
+    return rows
+
+
+def disk_health() -> list[dict[str, Any]]:
+    sys_dir = Path(settings.host_sys_dir) if settings.host_sys_dir else None
+    if sys_dir is None or not sys_dir.exists():
+        return []
+    block_dir = sys_dir / "block"
+    if not block_dir.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    for item in sorted(block_dir.iterdir()):
+        name = item.name
+        if name.startswith(("loop", "ram")):
+            continue
+        size_text = _read_text(item / "size")
+        sectors = int(size_text) if size_text and size_text.isdigit() else 0
+        state = _read_text(item / "device" / "state") or _read_text(item / "device" / "status")
+        rows.append(
+            {
+                "name": name,
+                "model": _read_text(item / "device" / "model") or _read_text(item / "device" / "name") or name,
+                "size": sectors * 512,
+                "rotational": _read_text(item / "queue" / "rotational") == "1",
+                "removable": _read_text(item / "removable") == "1",
+                "state": state,
+                "status": _disk_status(state),
+            }
+        )
+    return rows
+
+
+def service_statuses() -> list[dict[str, Any]]:
+    host_proc = Path(settings.host_proc_dir) if settings.host_proc_dir else None
+    if host_proc is None or not host_proc.exists():
+        return []
+    processes: list[tuple[int, str, str]] = []
+    for item in host_proc.iterdir():
+        if not item.name.isdigit():
+            continue
+        try:
+            pid = int(item.name)
+            comm = _read_text(item / "comm") or ""
+            cmdline = (_read_text(item / "cmdline") or "").replace("\x00", " ")
+            processes.append((pid, comm, cmdline))
+        except ValueError:
+            continue
+    targets = {
+        "Docker": ("dockerd",),
+        "SSH": ("sshd",),
+        "Cron": ("cron", "crond"),
+        "Journal": ("systemd-journald",),
+    }
+    rows = []
+    for name, patterns in targets.items():
+        matches = [
+            {"pid": pid, "name": comm}
+            for pid, comm, cmdline in processes
+            if any(pattern in comm or pattern in cmdline for pattern in patterns)
+        ]
+        rows.append(
+            {
+                "name": name,
+                "status": "running" if matches else "missing",
+                "processes": matches[:5],
+                "count": len(matches),
+            }
+        )
+    return rows
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def _temperature_value(raw: str | None) -> float | None:
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    if value > 1000:
+        value = value / 1000
+    return round(value, 1)
+
+
+def _temperature_status(value: float) -> str:
+    if value >= 85:
+        return "failed"
+    if value >= 70:
+        return "warning"
+    return "ok"
+
+
+def _disk_status(state: str | None) -> str:
+    if not state:
+        return "unchecked"
+    return "ok" if state.lower() in {"running", "live", "active"} else "warning"

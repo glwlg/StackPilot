@@ -1,0 +1,2197 @@
+{
+  "schema_version": 1,
+  "source": {
+    "key": "builtin",
+    "name": "StackPilot 内置应用源",
+    "type": "local",
+    "description": "StackPilot 随项目发布的内置应用市场模板。"
+  },
+  "templates": [
+    {
+      "key": "uptime-kuma",
+      "name": "Uptime Kuma",
+      "category": "监控",
+      "description": "轻量可视化可用性监控，适合跟踪站点、端口和自托管服务状态。",
+      "image": "louislam/uptime-kuma:1",
+      "version": "1",
+      "default_port": 32101,
+      "container_port": 3001,
+      "risk_level": "medium",
+      "capabilities": [
+        "HTTP 监控",
+        "TCP 端口监控",
+        "通知集成",
+        "状态页"
+      ],
+      "volumes": [
+        "/app/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "glances",
+      "name": "Glances",
+      "category": "监控",
+      "description": "服务器资源观察工具，可用于轻量监控 CPU、内存、磁盘和进程。",
+      "image": "nicolargo/glances:4.3.0.8-full",
+      "version": "4.3",
+      "default_port": 32108,
+      "container_port": 61208,
+      "risk_level": "medium",
+      "capabilities": [
+        "资源监控",
+        "Web 控制台"
+      ],
+      "environment": {
+        "GLANCES_OPT": "-w"
+      },
+      "volumes": [],
+      "install_enabled": true
+    },
+    {
+      "key": "postgres",
+      "name": "PostgreSQL",
+      "category": "数据库",
+      "description": "可靠的关系型数据库，适合业务系统、数据仓库和扩展型 SQL 场景。",
+      "image": "postgres:16",
+      "version": "16",
+      "default_port": 32200,
+      "container_port": 5432,
+      "risk_level": "high",
+      "capabilities": [
+        "关系数据库",
+        "SQL",
+        "事务",
+        "备份恢复"
+      ],
+      "volumes": [
+        "/var/lib/postgresql/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "mysql",
+      "name": "MySQL",
+      "category": "数据库",
+      "description": "常见关系型数据库，适合 Web 应用、报表和传统业务系统。",
+      "image": "mysql:8.4",
+      "version": "8.4",
+      "default_port": 32201,
+      "container_port": 3306,
+      "risk_level": "high",
+      "capabilities": [
+        "关系数据库",
+        "SQL",
+        "事务",
+        "备份恢复"
+      ],
+      "volumes": [
+        "/var/lib/mysql"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "mariadb",
+      "name": "MariaDB",
+      "category": "数据库",
+      "description": "MySQL 兼容关系型数据库，适合常见 Web 应用和内容系统。",
+      "image": "mariadb:11",
+      "version": "11",
+      "default_port": 32202,
+      "container_port": 3306,
+      "risk_level": "high",
+      "capabilities": [
+        "关系数据库",
+        "SQL",
+        "MySQL 兼容",
+        "备份恢复"
+      ],
+      "volumes": [
+        "/var/lib/mysql"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "redis",
+      "name": "Redis",
+      "category": "缓存",
+      "description": "内存键值存储，适合缓存、队列、会话和轻量实时数据。",
+      "image": "redis:7",
+      "version": "7",
+      "default_port": 32203,
+      "container_port": 6379,
+      "risk_level": "high",
+      "capabilities": [
+        "键值存储",
+        "缓存",
+        "队列",
+        "会话"
+      ],
+      "volumes": [
+        "/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "mongodb",
+      "name": "MongoDB",
+      "category": "数据库",
+      "description": "文档数据库，适合 JSON 文档、内容数据和快速迭代的数据模型。",
+      "image": "mongo:7",
+      "version": "7",
+      "default_port": 32204,
+      "container_port": 27017,
+      "risk_level": "high",
+      "capabilities": [
+        "文档数据库",
+        "JSON",
+        "索引",
+        "备份恢复"
+      ],
+      "volumes": [
+        "/data/db"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "influxdb",
+      "name": "InfluxDB",
+      "category": "数据库",
+      "description": "时序数据库，适合指标、传感器数据和监控数据存储。",
+      "image": "influxdb:2",
+      "version": "2",
+      "default_port": 32205,
+      "container_port": 8086,
+      "risk_level": "high",
+      "capabilities": [
+        "时序数据库",
+        "指标存储",
+        "查询",
+        "仪表盘"
+      ],
+      "volumes": [
+        "/var/lib/influxdb2"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "clickhouse",
+      "name": "ClickHouse",
+      "category": "数据库",
+      "description": "列式分析数据库，适合日志分析、指标分析和大表聚合查询。",
+      "image": "clickhouse/clickhouse-server:24",
+      "version": "24",
+      "default_port": 32206,
+      "container_port": 8123,
+      "risk_level": "high",
+      "capabilities": [
+        "列式数据库",
+        "OLAP",
+        "日志分析",
+        "SQL"
+      ],
+      "volumes": [
+        "/var/lib/clickhouse"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "elasticsearch",
+      "name": "Elasticsearch",
+      "category": "搜索",
+      "description": "全文检索和分析引擎，适合日志检索、站内搜索和事件分析。",
+      "image": "docker.elastic.co/elasticsearch/elasticsearch:8.15.0",
+      "version": "8.15",
+      "default_port": 32207,
+      "container_port": 9200,
+      "risk_level": "high",
+      "capabilities": [
+        "全文检索",
+        "日志分析",
+        "索引",
+        "聚合"
+      ],
+      "volumes": [
+        "/usr/share/elasticsearch/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "opensearch",
+      "name": "OpenSearch",
+      "category": "搜索",
+      "description": "开源搜索和分析引擎，适合日志检索、可观测性和全文搜索。",
+      "image": "opensearchproject/opensearch:2",
+      "version": "2",
+      "default_port": 32208,
+      "container_port": 9200,
+      "risk_level": "high",
+      "capabilities": [
+        "全文检索",
+        "日志分析",
+        "索引",
+        "仪表盘"
+      ],
+      "volumes": [
+        "/usr/share/opensearch/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "rabbitmq",
+      "name": "RabbitMQ",
+      "category": "消息队列",
+      "description": "消息代理和队列服务，适合异步任务、事件分发和系统解耦。",
+      "image": "rabbitmq:3-management",
+      "version": "3",
+      "default_port": 32209,
+      "container_port": 15672,
+      "risk_level": "high",
+      "capabilities": [
+        "消息队列",
+        "AMQP",
+        "管理控制台",
+        "事件分发"
+      ],
+      "volumes": [
+        "/var/lib/rabbitmq"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "minio",
+      "name": "MinIO",
+      "category": "存储",
+      "description": "S3 兼容对象存储，适合备份、归档、制品和应用文件。",
+      "image": "minio/minio:latest",
+      "version": "latest",
+      "default_port": 32210,
+      "container_port": 9001,
+      "risk_level": "high",
+      "capabilities": [
+        "对象存储",
+        "S3 兼容",
+        "文件归档",
+        "访问策略"
+      ],
+      "volumes": [
+        "/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "nextcloud",
+      "name": "Nextcloud",
+      "category": "文件协作",
+      "description": "私有云文件协作平台，适合文件同步、共享和团队协作。",
+      "image": "nextcloud:stable",
+      "version": "stable",
+      "default_port": 32211,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "文件同步",
+        "共享",
+        "协作",
+        "插件"
+      ],
+      "volumes": [
+        "/var/www/html"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "wordpress",
+      "name": "WordPress",
+      "category": "内容管理",
+      "description": "常见网站和博客内容管理系统，适合站点、文章和插件生态。",
+      "image": "wordpress:6-apache",
+      "version": "6",
+      "default_port": 32212,
+      "container_port": 80,
+      "risk_level": "medium",
+      "capabilities": [
+        "CMS",
+        "博客",
+        "插件",
+        "主题"
+      ],
+      "volumes": [
+        "/var/www/html"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "ghost",
+      "name": "Ghost",
+      "category": "内容管理",
+      "description": "现代发布和会员内容平台，适合博客、订阅和轻量内容站点。",
+      "image": "ghost:5-alpine",
+      "version": "5",
+      "default_port": 32213,
+      "container_port": 2368,
+      "risk_level": "medium",
+      "capabilities": [
+        "博客",
+        "会员内容",
+        "主题",
+        "发布"
+      ],
+      "volumes": [
+        "/var/lib/ghost/content"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "gitea",
+      "name": "Gitea",
+      "category": "开发协作",
+      "description": "轻量 Git 托管平台，适合代码仓库、Issue 和团队协作。",
+      "image": "gitea/gitea:1.22",
+      "version": "1.22",
+      "default_port": 32214,
+      "container_port": 3000,
+      "risk_level": "high",
+      "capabilities": [
+        "Git 托管",
+        "Issue",
+        "Pull Request",
+        "CI 集成"
+      ],
+      "volumes": [
+        "/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "gitlab",
+      "name": "GitLab CE",
+      "category": "开发协作",
+      "description": "完整 DevOps 平台，适合代码托管、CI/CD、制品和项目管理。",
+      "image": "gitlab/gitlab-ce:17.2.1-ce.0",
+      "version": "17.2",
+      "default_port": 32215,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "Git 托管",
+        "CI/CD",
+        "制品库",
+        "项目管理"
+      ],
+      "volumes": [
+        "/etc/gitlab",
+        "/var/opt/gitlab",
+        "/var/log/gitlab"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "forgejo",
+      "name": "Forgejo",
+      "category": "开发协作",
+      "description": "社区驱动的轻量代码托管平台，适合 Git 仓库和协作流程。",
+      "image": "codeberg.org/forgejo/forgejo:8",
+      "version": "8",
+      "default_port": 32216,
+      "container_port": 3000,
+      "risk_level": "high",
+      "capabilities": [
+        "Git 托管",
+        "Issue",
+        "Pull Request",
+        "轻量协作"
+      ],
+      "volumes": [
+        "/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "drone",
+      "name": "Drone CI",
+      "category": "CI/CD",
+      "description": "容器原生持续集成服务，适合基于流水线的构建和发布。",
+      "image": "drone/drone:2",
+      "version": "2",
+      "default_port": 32217,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "CI/CD",
+        "流水线",
+        "Webhook",
+        "容器构建"
+      ],
+      "volumes": [
+        "/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "jenkins",
+      "name": "Jenkins",
+      "category": "CI/CD",
+      "description": "通用自动化服务器，适合构建、测试、发布和插件化流水线。",
+      "image": "jenkins/jenkins:lts",
+      "version": "lts",
+      "default_port": 32218,
+      "container_port": 8080,
+      "risk_level": "high",
+      "capabilities": [
+        "CI/CD",
+        "流水线",
+        "插件",
+        "任务调度"
+      ],
+      "volumes": [
+        "/var/jenkins_home"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "sonarqube",
+      "name": "SonarQube",
+      "category": "开发协作",
+      "description": "代码质量分析平台，适合静态扫描、质量门禁和技术债治理。",
+      "image": "sonarqube:10-community",
+      "version": "10",
+      "default_port": 32219,
+      "container_port": 9000,
+      "risk_level": "high",
+      "capabilities": [
+        "代码扫描",
+        "质量门禁",
+        "安全规则",
+        "报表"
+      ],
+      "volumes": [
+        "/opt/sonarqube/data",
+        "/opt/sonarqube/extensions",
+        "/opt/sonarqube/logs"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "grafana",
+      "name": "Grafana",
+      "category": "监控",
+      "description": "指标和日志可视化平台，适合仪表盘、告警和数据源整合。",
+      "image": "grafana/grafana:11.1.0",
+      "version": "11.1",
+      "default_port": 32220,
+      "container_port": 3000,
+      "risk_level": "medium",
+      "capabilities": [
+        "仪表盘",
+        "告警",
+        "数据源",
+        "可观测性"
+      ],
+      "volumes": [
+        "/var/lib/grafana"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "prometheus",
+      "name": "Prometheus",
+      "category": "监控",
+      "description": "指标采集和查询系统，适合服务监控、告警和时序指标存储。",
+      "image": "prom/prometheus:v2.54.1",
+      "version": "2.54",
+      "default_port": 32221,
+      "container_port": 9090,
+      "risk_level": "medium",
+      "capabilities": [
+        "指标采集",
+        "PromQL",
+        "告警规则",
+        "时序存储"
+      ],
+      "volumes": [
+        "/prometheus",
+        "/etc/prometheus"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "loki",
+      "name": "Loki",
+      "category": "监控",
+      "description": "日志聚合系统，适合与 Grafana 配合进行日志查询和关联分析。",
+      "image": "grafana/loki:3.1.0",
+      "version": "3.1",
+      "default_port": 32222,
+      "container_port": 3100,
+      "risk_level": "medium",
+      "capabilities": [
+        "日志聚合",
+        "LogQL",
+        "标签索引",
+        "可观测性"
+      ],
+      "volumes": [
+        "/loki"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "tempo",
+      "name": "Tempo",
+      "category": "监控",
+      "description": "分布式链路追踪后端，适合追踪查询和可观测性关联分析。",
+      "image": "grafana/tempo:2.5.0",
+      "version": "2.5",
+      "default_port": 32223,
+      "container_port": 3200,
+      "risk_level": "medium",
+      "capabilities": [
+        "链路追踪",
+        "TraceQL",
+        "可观测性",
+        "Grafana 集成"
+      ],
+      "volumes": [
+        "/var/tempo"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "alertmanager",
+      "name": "Alertmanager",
+      "category": "监控",
+      "description": "Prometheus 告警管理服务，适合告警分组、静默和通知路由。",
+      "image": "prom/alertmanager:v0.27.0",
+      "version": "0.27",
+      "default_port": 32224,
+      "container_port": 9093,
+      "risk_level": "medium",
+      "capabilities": [
+        "告警路由",
+        "静默",
+        "通知集成",
+        "Prometheus"
+      ],
+      "volumes": [
+        "/alertmanager"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "cadvisor",
+      "name": "cAdvisor",
+      "category": "监控",
+      "description": "容器资源监控工具，适合查看容器 CPU、内存、网络和文件系统指标。",
+      "image": "gcr.io/cadvisor/cadvisor:v0.49.1",
+      "version": "0.49",
+      "default_port": 32225,
+      "container_port": 8080,
+      "risk_level": "medium",
+      "capabilities": [
+        "容器监控",
+        "资源指标",
+        "Prometheus 指标"
+      ],
+      "volumes": [
+        "/rootfs",
+        "/var/run",
+        "/sys",
+        "/var/lib/docker"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "node-exporter",
+      "name": "Node Exporter",
+      "category": "监控",
+      "description": "主机指标导出器，适合采集 CPU、内存、磁盘和网络指标。",
+      "image": "prom/node-exporter:v1.8.2",
+      "version": "1.8",
+      "default_port": 32226,
+      "container_port": 9100,
+      "risk_level": "medium",
+      "capabilities": [
+        "主机指标",
+        "Prometheus 指标",
+        "系统监控"
+      ],
+      "volumes": [
+        "/host/proc",
+        "/host/sys",
+        "/rootfs"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "netdata",
+      "name": "Netdata",
+      "category": "监控",
+      "description": "实时系统监控平台，适合主机、容器和服务指标观察。",
+      "image": "netdata/netdata:v1.47.0",
+      "version": "1.47",
+      "default_port": 32227,
+      "container_port": 19999,
+      "risk_level": "medium",
+      "capabilities": [
+        "实时监控",
+        "系统指标",
+        "容器指标",
+        "告警"
+      ],
+      "volumes": [
+        "/etc/netdata",
+        "/var/lib/netdata",
+        "/var/cache/netdata"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "zabbix-server",
+      "name": "Zabbix Server",
+      "category": "监控",
+      "description": "企业级监控服务端，适合主机、网络设备和应用监控。",
+      "image": "zabbix/zabbix-server-pgsql:7.0-alpine",
+      "version": "7.0",
+      "default_port": 32228,
+      "container_port": 10051,
+      "risk_level": "high",
+      "capabilities": [
+        "主机监控",
+        "网络监控",
+        "告警",
+        "模板"
+      ],
+      "volumes": [
+        "/var/lib/zabbix"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "librenms",
+      "name": "LibreNMS",
+      "category": "监控",
+      "description": "网络设备监控平台，适合 SNMP 采集、拓扑和告警。",
+      "image": "librenms/librenms:24.7.0",
+      "version": "24.7",
+      "default_port": 32229,
+      "container_port": 8000,
+      "risk_level": "high",
+      "capabilities": [
+        "SNMP",
+        "网络监控",
+        "设备发现",
+        "告警"
+      ],
+      "volumes": [
+        "/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "traefik",
+      "name": "Traefik",
+      "category": "网络入口",
+      "description": "云原生反向代理和入口网关，适合服务发现、路由和 TLS。",
+      "image": "traefik:v3.1",
+      "version": "3.1",
+      "default_port": 32230,
+      "container_port": 8080,
+      "risk_level": "high",
+      "capabilities": [
+        "反向代理",
+        "入口网关",
+        "TLS",
+        "服务发现"
+      ],
+      "volumes": [
+        "/etc/traefik",
+        "/letsencrypt"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "nginx-proxy-manager",
+      "name": "Nginx Proxy Manager",
+      "category": "网络入口",
+      "description": "可视化 Nginx 反向代理管理器，适合域名路由和证书管理。",
+      "image": "jc21/nginx-proxy-manager:2.11.3",
+      "version": "2.11",
+      "default_port": 32231,
+      "container_port": 81,
+      "risk_level": "high",
+      "capabilities": [
+        "反向代理",
+        "证书管理",
+        "域名路由",
+        "访问列表"
+      ],
+      "volumes": [
+        "/data",
+        "/etc/letsencrypt"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "caddy",
+      "name": "Caddy",
+      "category": "网络入口",
+      "description": "自动 HTTPS Web 服务器，适合静态站点、反向代理和 TLS 自动化。",
+      "image": "caddy:2",
+      "version": "2",
+      "default_port": 32232,
+      "container_port": 80,
+      "risk_level": "medium",
+      "capabilities": [
+        "Web 服务器",
+        "反向代理",
+        "自动 HTTPS",
+        "静态站点"
+      ],
+      "volumes": [
+        "/data",
+        "/config",
+        "/usr/share/caddy"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "haproxy",
+      "name": "HAProxy",
+      "category": "网络入口",
+      "description": "高性能负载均衡器，适合 TCP/HTTP 代理、健康检查和流量调度。",
+      "image": "haproxy:3.0",
+      "version": "3.0",
+      "default_port": 32233,
+      "container_port": 8404,
+      "risk_level": "high",
+      "capabilities": [
+        "负载均衡",
+        "TCP 代理",
+        "HTTP 代理",
+        "健康检查"
+      ],
+      "volumes": [
+        "/usr/local/etc/haproxy"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "portainer",
+      "name": "Portainer CE",
+      "category": "容器管理",
+      "description": "Docker 和容器环境管理面板，适合容器、镜像、网络和数据卷管理。",
+      "image": "portainer/portainer-ce:2.20.3",
+      "version": "2.20",
+      "default_port": 32234,
+      "container_port": 9443,
+      "risk_level": "high",
+      "capabilities": [
+        "容器管理",
+        "镜像管理",
+        "数据卷",
+        "网络"
+      ],
+      "volumes": [
+        "/data",
+        "/var/run/docker.sock"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "watchtower",
+      "name": "Watchtower",
+      "category": "容器管理",
+      "description": "容器镜像更新检查服务，适合跟踪容器更新和自动升级策略。",
+      "image": "containrrr/watchtower:1.7.1",
+      "version": "1.7",
+      "default_port": 32235,
+      "container_port": 8080,
+      "risk_level": "high",
+      "capabilities": [
+        "镜像更新",
+        "容器升级",
+        "通知",
+        "计划任务"
+      ],
+      "volumes": [
+        "/var/run/docker.sock"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "docker-registry",
+      "name": "Docker Registry",
+      "category": "容器管理",
+      "description": "私有镜像仓库服务，适合存放内部镜像和构建产物。",
+      "image": "registry:2",
+      "version": "2",
+      "default_port": 32236,
+      "container_port": 5000,
+      "risk_level": "high",
+      "capabilities": [
+        "镜像仓库",
+        "制品存储",
+        "Docker",
+        "推送拉取"
+      ],
+      "volumes": [
+        "/var/lib/registry"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "harbor",
+      "name": "Harbor",
+      "category": "容器管理",
+      "description": "企业级镜像仓库平台，适合镜像管理、权限、扫描和复制策略。",
+      "image": "goharbor/harbor-core:v2.11.0",
+      "version": "2.11",
+      "default_port": 32237,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "镜像仓库",
+        "权限管理",
+        "漏洞扫描",
+        "复制策略"
+      ],
+      "volumes": [
+        "/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "authentik",
+      "name": "Authentik",
+      "category": "身份安全",
+      "description": "身份认证和单点登录平台，适合 SSO、OAuth2、OIDC 和访问控制。",
+      "image": "ghcr.io/goauthentik/server:2024.6.3",
+      "version": "2024.6",
+      "default_port": 32238,
+      "container_port": 9000,
+      "risk_level": "high",
+      "capabilities": [
+        "SSO",
+        "OIDC",
+        "OAuth2",
+        "访问控制"
+      ],
+      "volumes": [
+        "/media",
+        "/templates"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "keycloak",
+      "name": "Keycloak",
+      "category": "身份安全",
+      "description": "身份与访问管理平台，适合 SSO、用户联合和协议网关。",
+      "image": "quay.io/keycloak/keycloak:25.0.4",
+      "version": "25.0",
+      "default_port": 32239,
+      "container_port": 8080,
+      "risk_level": "high",
+      "capabilities": [
+        "SSO",
+        "OIDC",
+        "SAML",
+        "用户联合"
+      ],
+      "volumes": [
+        "/opt/keycloak/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "vaultwarden",
+      "name": "Vaultwarden",
+      "category": "身份安全",
+      "description": "轻量密码库服务，适合个人和团队密码管理。",
+      "image": "vaultwarden/server:1.31.0",
+      "version": "1.31",
+      "default_port": 32240,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "密码库",
+        "团队共享",
+        "双因素",
+        "浏览器插件"
+      ],
+      "volumes": [
+        "/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "authelia",
+      "name": "Authelia",
+      "category": "身份安全",
+      "description": "反向代理前置认证服务，适合多因素认证和应用访问保护。",
+      "image": "authelia/authelia:4.38.9",
+      "version": "4.38",
+      "default_port": 32241,
+      "container_port": 9091,
+      "risk_level": "high",
+      "capabilities": [
+        "前置认证",
+        "多因素认证",
+        "反向代理",
+        "访问策略"
+      ],
+      "volumes": [
+        "/config"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "passbolt",
+      "name": "Passbolt",
+      "category": "身份安全",
+      "description": "团队密码管理平台，适合基于角色的密码共享和审计。",
+      "image": "passbolt/passbolt:4.8.0-ce",
+      "version": "4.8",
+      "default_port": 32242,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "密码管理",
+        "团队共享",
+        "权限",
+        "审计"
+      ],
+      "volumes": [
+        "/etc/passbolt/gpg",
+        "/etc/passbolt/jwt"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "kanboard",
+      "name": "Kanboard",
+      "category": "项目管理",
+      "description": "轻量看板项目管理工具，适合任务流转、泳道和团队协作。",
+      "image": "kanboard/kanboard:1.2.37",
+      "version": "1.2",
+      "default_port": 32243,
+      "container_port": 80,
+      "risk_level": "medium",
+      "capabilities": [
+        "看板",
+        "任务管理",
+        "泳道",
+        "团队协作"
+      ],
+      "volumes": [
+        "/var/www/app/data",
+        "/var/www/app/plugins"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "focalboard",
+      "name": "Focalboard",
+      "category": "项目管理",
+      "description": "项目和任务看板工具，适合计划、任务列表和团队协作。",
+      "image": "mattermost/focalboard:latest",
+      "version": "latest",
+      "default_port": 32244,
+      "container_port": 8000,
+      "risk_level": "medium",
+      "capabilities": [
+        "看板",
+        "项目计划",
+        "任务管理",
+        "团队协作"
+      ],
+      "volumes": [
+        "/opt/focalboard/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "taiga",
+      "name": "Taiga",
+      "category": "项目管理",
+      "description": "敏捷项目管理平台，适合 Scrum、看板、需求和缺陷管理。",
+      "image": "taigaio/taiga-front:6.8.1",
+      "version": "6.8",
+      "default_port": 32245,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "敏捷项目",
+        "Scrum",
+        "看板",
+        "缺陷管理"
+      ],
+      "volumes": [
+        "/taiga/media",
+        "/taiga/static"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "plane",
+      "name": "Plane",
+      "category": "项目管理",
+      "description": "产品和工程项目管理平台，适合 Issue、路线图和周期计划。",
+      "image": "makeplane/plane-frontend:stable",
+      "version": "stable",
+      "default_port": 32246,
+      "container_port": 3000,
+      "risk_level": "high",
+      "capabilities": [
+        "Issue",
+        "路线图",
+        "周期计划",
+        "项目协作"
+      ],
+      "volumes": [
+        "/app/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "vikunja",
+      "name": "Vikunja",
+      "category": "项目管理",
+      "description": "任务和项目管理工具，适合清单、看板、日历和协作。",
+      "image": "vikunja/vikunja:0.24.2",
+      "version": "0.24",
+      "default_port": 32247,
+      "container_port": 3456,
+      "risk_level": "medium",
+      "capabilities": [
+        "任务清单",
+        "看板",
+        "日历",
+        "协作"
+      ],
+      "volumes": [
+        "/app/vikunja/files"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "leantime",
+      "name": "Leantime",
+      "category": "项目管理",
+      "description": "面向产品和团队的项目管理工具，适合目标、任务和时间线。",
+      "image": "leantime/leantime:3.2.1",
+      "version": "3.2",
+      "default_port": 32248,
+      "container_port": 80,
+      "risk_level": "medium",
+      "capabilities": [
+        "项目计划",
+        "目标管理",
+        "任务",
+        "时间线"
+      ],
+      "volumes": [
+        "/var/www/html/userfiles"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "hedgedoc",
+      "name": "HedgeDoc",
+      "category": "知识库",
+      "description": "协作 Markdown 编辑器，适合会议记录、方案草稿和知识沉淀。",
+      "image": "quay.io/hedgedoc/hedgedoc:1.10.0",
+      "version": "1.10",
+      "default_port": 32249,
+      "container_port": 3000,
+      "risk_level": "medium",
+      "capabilities": [
+        "Markdown",
+        "协作编辑",
+        "分享",
+        "知识沉淀"
+      ],
+      "volumes": [
+        "/hedgedoc/public/uploads"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "bookstack",
+      "name": "BookStack",
+      "category": "知识库",
+      "description": "层级化文档知识库，适合团队手册、运维文档和项目资料。",
+      "image": "lscr.io/linuxserver/bookstack:24.07.1",
+      "version": "24.07",
+      "default_port": 32250,
+      "container_port": 80,
+      "risk_level": "medium",
+      "capabilities": [
+        "知识库",
+        "文档",
+        "权限",
+        "全文搜索"
+      ],
+      "volumes": [
+        "/config"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "outline",
+      "name": "Outline",
+      "category": "知识库",
+      "description": "团队知识库平台，适合结构化文档、搜索和协同编辑。",
+      "image": "docker.getoutline.com/outlinewiki/outline:0.78.0",
+      "version": "0.78",
+      "default_port": 32251,
+      "container_port": 3000,
+      "risk_level": "high",
+      "capabilities": [
+        "知识库",
+        "协同编辑",
+        "搜索",
+        "权限"
+      ],
+      "volumes": [
+        "/var/lib/outline/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "wiki-js",
+      "name": "Wiki.js",
+      "category": "知识库",
+      "description": "现代 Wiki 平台，适合技术文档、团队知识和权限管理。",
+      "image": "requarks/wiki:2.5",
+      "version": "2.5",
+      "default_port": 32252,
+      "container_port": 3000,
+      "risk_level": "medium",
+      "capabilities": [
+        "Wiki",
+        "文档",
+        "权限",
+        "搜索"
+      ],
+      "volumes": [
+        "/wiki/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "dokuwiki",
+      "name": "DokuWiki",
+      "category": "知识库",
+      "description": "无数据库 Wiki 系统，适合轻量文档、团队手册和知识页面。",
+      "image": "linuxserver/dokuwiki:2024-02-06",
+      "version": "2024.02",
+      "default_port": 32253,
+      "container_port": 80,
+      "risk_level": "medium",
+      "capabilities": [
+        "Wiki",
+        "无数据库",
+        "文档",
+        "插件"
+      ],
+      "volumes": [
+        "/config"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "nocodb",
+      "name": "NocoDB",
+      "category": "低代码",
+      "description": "数据库表格化管理工具，适合数据管理、表格视图和轻量应用。",
+      "image": "nocodb/nocodb:0.255.2",
+      "version": "0.255",
+      "default_port": 32254,
+      "container_port": 8080,
+      "risk_level": "high",
+      "capabilities": [
+        "表格视图",
+        "低代码",
+        "数据库管理",
+        "API"
+      ],
+      "volumes": [
+        "/usr/app/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "baserow",
+      "name": "Baserow",
+      "category": "低代码",
+      "description": "开源在线数据库和表格应用，适合业务表单、视图和协作数据。",
+      "image": "baserow/baserow:1.25.2",
+      "version": "1.25",
+      "default_port": 32255,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "在线数据库",
+        "表格",
+        "低代码",
+        "协作"
+      ],
+      "volumes": [
+        "/baserow/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "appsmith",
+      "name": "Appsmith",
+      "category": "低代码",
+      "description": "内部工具低代码平台，适合管理后台、数据面板和业务工具。",
+      "image": "appsmith/appsmith-ce:v1.34",
+      "version": "1.34",
+      "default_port": 32256,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "低代码",
+        "内部工具",
+        "数据源",
+        "权限"
+      ],
+      "volumes": [
+        "/appsmith-stacks"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "n8n",
+      "name": "n8n",
+      "category": "自动化",
+      "description": "工作流自动化平台，适合 API 编排、通知、同步和定时任务。",
+      "image": "n8nio/n8n:1.52.2",
+      "version": "1.52",
+      "default_port": 32257,
+      "container_port": 5678,
+      "risk_level": "high",
+      "capabilities": [
+        "工作流",
+        "自动化",
+        "API 编排",
+        "定时任务"
+      ],
+      "volumes": [
+        "/home/node/.n8n"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "node-red",
+      "name": "Node-RED",
+      "category": "自动化",
+      "description": "低代码流程编排工具，适合物联网、API 集成和事件自动化。",
+      "image": "nodered/node-red:4.0.2",
+      "version": "4.0",
+      "default_port": 32258,
+      "container_port": 1880,
+      "risk_level": "medium",
+      "capabilities": [
+        "流程编排",
+        "物联网",
+        "API 集成",
+        "自动化"
+      ],
+      "volumes": [
+        "/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "home-assistant",
+      "name": "Home Assistant",
+      "category": "智能家居",
+      "description": "智能家居自动化平台，适合设备接入、场景联动和家庭仪表盘。",
+      "image": "ghcr.io/home-assistant/home-assistant:2024.7",
+      "version": "2024.7",
+      "default_port": 32259,
+      "container_port": 8123,
+      "risk_level": "high",
+      "capabilities": [
+        "智能家居",
+        "设备接入",
+        "自动化",
+        "仪表盘"
+      ],
+      "volumes": [
+        "/config"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "mosquitto",
+      "name": "Eclipse Mosquitto",
+      "category": "智能家居",
+      "description": "轻量 MQTT Broker，适合物联网消息、设备通信和边缘场景。",
+      "image": "eclipse-mosquitto:2",
+      "version": "2",
+      "default_port": 32260,
+      "container_port": 1883,
+      "risk_level": "medium",
+      "capabilities": [
+        "MQTT",
+        "物联网",
+        "消息代理",
+        "设备通信"
+      ],
+      "volumes": [
+        "/mosquitto/config",
+        "/mosquitto/data",
+        "/mosquitto/log"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "zigbee2mqtt",
+      "name": "Zigbee2MQTT",
+      "category": "智能家居",
+      "description": "Zigbee 设备到 MQTT 的桥接服务，适合智能家居设备接入。",
+      "image": "koenkk/zigbee2mqtt:1.39.1",
+      "version": "1.39",
+      "default_port": 32261,
+      "container_port": 8080,
+      "risk_level": "high",
+      "capabilities": [
+        "Zigbee",
+        "MQTT",
+        "设备接入",
+        "智能家居"
+      ],
+      "volumes": [
+        "/app/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "jellyfin",
+      "name": "Jellyfin",
+      "category": "媒体",
+      "description": "开源媒体服务器，适合影视库、音乐库和多端播放。",
+      "image": "jellyfin/jellyfin:10.9.8",
+      "version": "10.9",
+      "default_port": 32262,
+      "container_port": 8096,
+      "risk_level": "medium",
+      "capabilities": [
+        "媒体库",
+        "影视播放",
+        "音乐",
+        "多端访问"
+      ],
+      "volumes": [
+        "/config",
+        "/cache",
+        "/media"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "plex",
+      "name": "Plex",
+      "category": "媒体",
+      "description": "媒体服务器平台，适合影视库、音乐库和家庭媒体访问。",
+      "image": "plexinc/pms-docker:1.40.4",
+      "version": "1.40",
+      "default_port": 32263,
+      "container_port": 32400,
+      "risk_level": "medium",
+      "capabilities": [
+        "媒体库",
+        "影视播放",
+        "音乐",
+        "转码"
+      ],
+      "volumes": [
+        "/config",
+        "/transcode",
+        "/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "emby",
+      "name": "Emby",
+      "category": "媒体",
+      "description": "个人媒体服务器，适合影视、音乐、照片和多设备播放。",
+      "image": "linuxserver/emby:4.8.8",
+      "version": "4.8",
+      "default_port": 32264,
+      "container_port": 8096,
+      "risk_level": "medium",
+      "capabilities": [
+        "媒体库",
+        "影视播放",
+        "音乐",
+        "照片"
+      ],
+      "volumes": [
+        "/config",
+        "/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "navidrome",
+      "name": "Navidrome",
+      "category": "媒体",
+      "description": "自托管音乐服务器，适合音乐库、播放列表和 Subsonic 客户端。",
+      "image": "deluan/navidrome:0.52.5",
+      "version": "0.52",
+      "default_port": 32265,
+      "container_port": 4533,
+      "risk_level": "medium",
+      "capabilities": [
+        "音乐库",
+        "播放列表",
+        "Subsonic",
+        "多端访问"
+      ],
+      "volumes": [
+        "/data",
+        "/music"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "photoprism",
+      "name": "PhotoPrism",
+      "category": "媒体",
+      "description": "照片管理和检索平台，适合相册、标签和照片浏览。",
+      "image": "photoprism/photoprism:240711",
+      "version": "240711",
+      "default_port": 32266,
+      "container_port": 2342,
+      "risk_level": "high",
+      "capabilities": [
+        "照片管理",
+        "相册",
+        "标签",
+        "检索"
+      ],
+      "volumes": [
+        "/photoprism/storage",
+        "/photoprism/originals"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "immich",
+      "name": "Immich",
+      "category": "媒体",
+      "description": "照片和视频备份平台，适合移动端相册备份和家庭照片管理。",
+      "image": "ghcr.io/immich-app/immich-server:v1.109.2",
+      "version": "1.109",
+      "default_port": 32267,
+      "container_port": 2283,
+      "risk_level": "high",
+      "capabilities": [
+        "照片备份",
+        "视频备份",
+        "相册",
+        "移动端"
+      ],
+      "volumes": [
+        "/usr/src/app/upload"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "piwigo",
+      "name": "Piwigo",
+      "category": "媒体",
+      "description": "图片相册管理系统，适合照片分类、标签和公开相册。",
+      "image": "linuxserver/piwigo:14.5.0",
+      "version": "14.5",
+      "default_port": 32268,
+      "container_port": 80,
+      "risk_level": "medium",
+      "capabilities": [
+        "相册",
+        "照片管理",
+        "标签",
+        "主题"
+      ],
+      "volumes": [
+        "/config",
+        "/gallery"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "calibre-web",
+      "name": "Calibre-Web",
+      "category": "阅读收藏",
+      "description": "电子书库 Web 管理器，适合书籍浏览、下载和在线阅读。",
+      "image": "linuxserver/calibre-web:0.6.23",
+      "version": "0.6",
+      "default_port": 32269,
+      "container_port": 8083,
+      "risk_level": "medium",
+      "capabilities": [
+        "电子书",
+        "书库",
+        "在线阅读",
+        "下载"
+      ],
+      "volumes": [
+        "/config",
+        "/books"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "paperless-ngx",
+      "name": "Paperless-ngx",
+      "category": "阅读收藏",
+      "description": "文档归档和 OCR 系统，适合票据、合同和文件检索。",
+      "image": "ghcr.io/paperless-ngx/paperless-ngx:2.11.4",
+      "version": "2.11",
+      "default_port": 32270,
+      "container_port": 8000,
+      "risk_level": "high",
+      "capabilities": [
+        "文档归档",
+        "OCR",
+        "全文搜索",
+        "标签"
+      ],
+      "volumes": [
+        "/usr/src/paperless/data",
+        "/usr/src/paperless/media",
+        "/usr/src/paperless/consume"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "wallabag",
+      "name": "Wallabag",
+      "category": "阅读收藏",
+      "description": "稍后读服务，适合网页收藏、离线阅读和文章归档。",
+      "image": "wallabag/wallabag:2.6.10",
+      "version": "2.6",
+      "default_port": 32271,
+      "container_port": 80,
+      "risk_level": "medium",
+      "capabilities": [
+        "稍后读",
+        "网页收藏",
+        "离线阅读",
+        "标签"
+      ],
+      "volumes": [
+        "/var/www/wallabag/data",
+        "/var/www/wallabag/web/assets/images"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "freshrss",
+      "name": "FreshRSS",
+      "category": "阅读收藏",
+      "description": "自托管 RSS 阅读器，适合订阅、分类和全文阅读。",
+      "image": "freshrss/freshrss:1.24.2",
+      "version": "1.24",
+      "default_port": 32272,
+      "container_port": 80,
+      "risk_level": "medium",
+      "capabilities": [
+        "RSS",
+        "订阅",
+        "阅读器",
+        "分类"
+      ],
+      "volumes": [
+        "/var/www/FreshRSS/data",
+        "/var/www/FreshRSS/extensions"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "miniflux",
+      "name": "Miniflux",
+      "category": "阅读收藏",
+      "description": "极简 RSS 阅读器，适合高效订阅管理和文章阅读。",
+      "image": "miniflux/miniflux:2.2.0",
+      "version": "2.2",
+      "default_port": 32273,
+      "container_port": 8080,
+      "risk_level": "medium",
+      "capabilities": [
+        "RSS",
+        "阅读器",
+        "订阅",
+        "极简"
+      ],
+      "volumes": [
+        "/var/lib/miniflux"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "linkwarden",
+      "name": "Linkwarden",
+      "category": "阅读收藏",
+      "description": "书签和网页归档工具，适合链接收藏、快照和团队共享。",
+      "image": "ghcr.io/linkwarden/linkwarden:v2.6.2",
+      "version": "2.6",
+      "default_port": 32274,
+      "container_port": 3000,
+      "risk_level": "medium",
+      "capabilities": [
+        "书签",
+        "网页归档",
+        "快照",
+        "团队共享"
+      ],
+      "volumes": [
+        "/data/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "shiori",
+      "name": "Shiori",
+      "category": "阅读收藏",
+      "description": "轻量书签管理器，适合链接收藏、标签和离线页面。",
+      "image": "ghcr.io/go-shiori/shiori:v1.6.3",
+      "version": "1.6",
+      "default_port": 32275,
+      "container_port": 8080,
+      "risk_level": "medium",
+      "capabilities": [
+        "书签",
+        "标签",
+        "网页归档",
+        "轻量"
+      ],
+      "volumes": [
+        "/shiori"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "changedetection",
+      "name": "changedetection.io",
+      "category": "自动化",
+      "description": "网页变化监控工具，适合价格、公告、页面内容和接口变化跟踪。",
+      "image": "dgtlmoon/changedetection.io:0.46.03",
+      "version": "0.46",
+      "default_port": 32276,
+      "container_port": 5000,
+      "risk_level": "medium",
+      "capabilities": [
+        "网页监控",
+        "变更检测",
+        "通知",
+        "定时检查"
+      ],
+      "volumes": [
+        "/datastore"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "firefly-iii",
+      "name": "Firefly III",
+      "category": "财务",
+      "description": "个人财务管理系统，适合账户、预算、交易和报表管理。",
+      "image": "fireflyiii/core:version-6.1.19",
+      "version": "6.1",
+      "default_port": 32277,
+      "container_port": 8080,
+      "risk_level": "high",
+      "capabilities": [
+        "个人财务",
+        "预算",
+        "交易",
+        "报表"
+      ],
+      "volumes": [
+        "/var/www/html/storage/upload"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "actual-budget",
+      "name": "Actual Budget",
+      "category": "财务",
+      "description": "本地优先预算管理工具，适合个人账本、预算和同步。",
+      "image": "actualbudget/actual-server:24.7.0",
+      "version": "24.7",
+      "default_port": 32278,
+      "container_port": 5006,
+      "risk_level": "high",
+      "capabilities": [
+        "预算",
+        "账本",
+        "同步",
+        "个人财务"
+      ],
+      "volumes": [
+        "/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "invoice-ninja",
+      "name": "Invoice Ninja",
+      "category": "财务",
+      "description": "发票和账单管理平台，适合客户、报价、发票和收款流程。",
+      "image": "invoiceninja/invoiceninja:5.10",
+      "version": "5.10",
+      "default_port": 32279,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "发票",
+        "客户",
+        "报价",
+        "账单"
+      ],
+      "volumes": [
+        "/var/www/app/storage"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "matomo",
+      "name": "Matomo",
+      "category": "分析",
+      "description": "网站访问分析平台，适合流量统计、转化分析和隐私友好分析。",
+      "image": "matomo:5-apache",
+      "version": "5",
+      "default_port": 32280,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "网站分析",
+        "访问统计",
+        "转化",
+        "报表"
+      ],
+      "volumes": [
+        "/var/www/html"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "plausible",
+      "name": "Plausible",
+      "category": "分析",
+      "description": "轻量网站分析工具，适合隐私友好的访问统计和转化跟踪。",
+      "image": "plausible/analytics:v2.1.1",
+      "version": "2.1",
+      "default_port": 32281,
+      "container_port": 8000,
+      "risk_level": "high",
+      "capabilities": [
+        "网站分析",
+        "隐私友好",
+        "访问统计",
+        "转化"
+      ],
+      "volumes": [
+        "/var/lib/plausible"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "umami",
+      "name": "Umami",
+      "category": "分析",
+      "description": "简洁网站分析平台，适合访问统计、事件追踪和多站点分析。",
+      "image": "ghcr.io/umami-software/umami:postgresql-v2.12.1",
+      "version": "2.12",
+      "default_port": 32282,
+      "container_port": 3000,
+      "risk_level": "high",
+      "capabilities": [
+        "网站分析",
+        "事件追踪",
+        "多站点",
+        "报表"
+      ],
+      "volumes": [
+        "/app/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "listmonk",
+      "name": "Listmonk",
+      "category": "邮件",
+      "description": "邮件列表和营销邮件平台，适合订阅者、活动和邮件投递管理。",
+      "image": "listmonk/listmonk:v3.0.0",
+      "version": "3.0",
+      "default_port": 32283,
+      "container_port": 9000,
+      "risk_level": "high",
+      "capabilities": [
+        "邮件列表",
+        "订阅者",
+        "营销邮件",
+        "活动"
+      ],
+      "volumes": [
+        "/listmonk/uploads"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "mautic",
+      "name": "Mautic",
+      "category": "邮件",
+      "description": "营销自动化平台，适合联系人、活动、邮件和转化流程。",
+      "image": "mautic/mautic:5-apache",
+      "version": "5",
+      "default_port": 32284,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "营销自动化",
+        "联系人",
+        "邮件活动",
+        "转化"
+      ],
+      "volumes": [
+        "/var/www/html"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "mailpit",
+      "name": "Mailpit",
+      "category": "邮件",
+      "description": "开发测试邮件收件箱，适合捕获、查看和调试应用邮件。",
+      "image": "axllent/mailpit:v1.18",
+      "version": "1.18",
+      "default_port": 32285,
+      "container_port": 8025,
+      "risk_level": "medium",
+      "capabilities": [
+        "邮件测试",
+        "SMTP",
+        "收件箱",
+        "调试"
+      ],
+      "volumes": [
+        "/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "roundcube",
+      "name": "Roundcube",
+      "category": "邮件",
+      "description": "Web 邮箱客户端，适合 IMAP 邮件访问、联系人和基础邮件操作。",
+      "image": "roundcube/roundcubemail:1.6.7-apache",
+      "version": "1.6",
+      "default_port": 32286,
+      "container_port": 80,
+      "risk_level": "medium",
+      "capabilities": [
+        "Webmail",
+        "IMAP",
+        "联系人",
+        "邮件客户端"
+      ],
+      "volumes": [
+        "/var/roundcube/db"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "mattermost",
+      "name": "Mattermost",
+      "category": "通讯",
+      "description": "团队协作和消息平台，适合频道、私聊、集成和通知。",
+      "image": "mattermost/mattermost-team-edition:9.11",
+      "version": "9.11",
+      "default_port": 32287,
+      "container_port": 8065,
+      "risk_level": "high",
+      "capabilities": [
+        "团队消息",
+        "频道",
+        "集成",
+        "通知"
+      ],
+      "volumes": [
+        "/mattermost/data",
+        "/mattermost/logs",
+        "/mattermost/config",
+        "/mattermost/plugins"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "rocket-chat",
+      "name": "Rocket.Chat",
+      "category": "通讯",
+      "description": "团队聊天平台，适合频道、访客沟通、集成和权限管理。",
+      "image": "registry.rocket.chat/rocketchat/rocket.chat:6.10.3",
+      "version": "6.10",
+      "default_port": 32288,
+      "container_port": 3000,
+      "risk_level": "high",
+      "capabilities": [
+        "团队聊天",
+        "频道",
+        "访客沟通",
+        "集成"
+      ],
+      "volumes": [
+        "/app/uploads"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "matrix-synapse",
+      "name": "Matrix Synapse",
+      "category": "通讯",
+      "description": "Matrix 协议服务端，适合开放式即时通讯和联邦通信。",
+      "image": "matrixdotorg/synapse:v1.111.0",
+      "version": "1.111",
+      "default_port": 32289,
+      "container_port": 8008,
+      "risk_level": "high",
+      "capabilities": [
+        "即时通讯",
+        "Matrix",
+        "联邦",
+        "房间"
+      ],
+      "volumes": [
+        "/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "jitsi-meet",
+      "name": "Jitsi Meet",
+      "category": "通讯",
+      "description": "视频会议 Web 前端，适合会议入口、房间和实时沟通。",
+      "image": "jitsi/web:stable-9646",
+      "version": "stable",
+      "default_port": 32290,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "视频会议",
+        "会议房间",
+        "实时沟通",
+        "WebRTC"
+      ],
+      "volumes": [
+        "/config",
+        "/usr/share/jitsi-meet/transcripts"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "filebrowser",
+      "name": "File Browser",
+      "category": "文件协作",
+      "description": "Web 文件管理器，适合浏览、上传、下载和分享目录文件。",
+      "image": "filebrowser/filebrowser:v2.30.0",
+      "version": "2.30",
+      "default_port": 32291,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "文件管理",
+        "上传下载",
+        "分享",
+        "权限"
+      ],
+      "volumes": [
+        "/srv",
+        "/database"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "seafile",
+      "name": "Seafile",
+      "category": "文件协作",
+      "description": "文件同步和团队云盘平台，适合资料库、共享和权限管理。",
+      "image": "seafileltd/seafile-mc:11.0-latest",
+      "version": "11.0",
+      "default_port": 32292,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "文件同步",
+        "团队云盘",
+        "共享",
+        "权限"
+      ],
+      "volumes": [
+        "/shared"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "syncthing",
+      "name": "Syncthing",
+      "category": "文件协作",
+      "description": "点对点文件同步工具，适合多设备文件同步和私有传输。",
+      "image": "syncthing/syncthing:1.27.10",
+      "version": "1.27",
+      "default_port": 32293,
+      "container_port": 8384,
+      "risk_level": "medium",
+      "capabilities": [
+        "文件同步",
+        "点对点",
+        "多设备",
+        "加密传输"
+      ],
+      "volumes": [
+        "/var/syncthing"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "aria2-pro",
+      "name": "Aria2 Pro",
+      "category": "网络工具",
+      "description": "下载任务服务，适合 HTTP、BT、Metalink 和远程下载管理。",
+      "image": "p3terx/aria2-pro:latest",
+      "version": "latest",
+      "default_port": 32294,
+      "container_port": 6800,
+      "risk_level": "medium",
+      "capabilities": [
+        "下载",
+        "BT",
+        "RPC",
+        "任务管理"
+      ],
+      "volumes": [
+        "/config",
+        "/downloads"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "qbittorrent",
+      "name": "qBittorrent",
+      "category": "网络工具",
+      "description": "BT 下载客户端，适合种子任务、Web 管理和下载队列。",
+      "image": "linuxserver/qbittorrent:4.6.5",
+      "version": "4.6",
+      "default_port": 32295,
+      "container_port": 8080,
+      "risk_level": "medium",
+      "capabilities": [
+        "BT 下载",
+        "Web 管理",
+        "队列",
+        "RSS"
+      ],
+      "volumes": [
+        "/config",
+        "/downloads"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "transmission",
+      "name": "Transmission",
+      "category": "网络工具",
+      "description": "轻量 BT 下载客户端，适合远程下载和任务管理。",
+      "image": "linuxserver/transmission:4.0.6",
+      "version": "4.0",
+      "default_port": 32296,
+      "container_port": 9091,
+      "risk_level": "medium",
+      "capabilities": [
+        "BT 下载",
+        "Web 管理",
+        "轻量",
+        "任务管理"
+      ],
+      "volumes": [
+        "/config",
+        "/downloads",
+        "/watch"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "speedtest-tracker",
+      "name": "Speedtest Tracker",
+      "category": "网络工具",
+      "description": "网络测速记录工具，适合定时测速、历史趋势和网络质量观察。",
+      "image": "lscr.io/linuxserver/speedtest-tracker:0.20.6",
+      "version": "0.20",
+      "default_port": 32297,
+      "container_port": 80,
+      "risk_level": "medium",
+      "capabilities": [
+        "测速",
+        "网络质量",
+        "历史趋势",
+        "定时任务"
+      ],
+      "volumes": [
+        "/config"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "adguard-home",
+      "name": "AdGuard Home",
+      "category": "网络工具",
+      "description": "网络广告过滤和 DNS 管理服务，适合家庭或小团队 DNS 防护。",
+      "image": "adguard/adguardhome:v0.107.52",
+      "version": "0.107",
+      "default_port": 32298,
+      "container_port": 3000,
+      "risk_level": "high",
+      "capabilities": [
+        "DNS",
+        "广告过滤",
+        "家长控制",
+        "查询日志"
+      ],
+      "volumes": [
+        "/opt/adguardhome/work",
+        "/opt/adguardhome/conf"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "pihole",
+      "name": "Pi-hole",
+      "category": "网络工具",
+      "description": "DNS 广告过滤服务，适合局域网广告屏蔽、查询日志和黑白名单。",
+      "image": "pihole/pihole:2024.07.0",
+      "version": "2024.07",
+      "default_port": 32299,
+      "container_port": 80,
+      "risk_level": "high",
+      "capabilities": [
+        "DNS",
+        "广告过滤",
+        "黑白名单",
+        "查询日志"
+      ],
+      "volumes": [
+        "/etc/pihole",
+        "/etc/dnsmasq.d"
+      ],
+      "install_enabled": true
+    }
+  ]
+}

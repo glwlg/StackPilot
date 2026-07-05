@@ -1,0 +1,50 @@
+name: stackpilot-prod
+
+services:
+  stackpilot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: stackpilot:local
+    container_name: stackpilot-prod-app
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      STACKPILOT_ENVIRONMENT: production
+      STACKPILOT_DATA_DIR: /data
+      STACKPILOT_DATABASE_URL: sqlite+aiosqlite:////data/stackpilot.db
+      STACKPILOT_MANAGED_APPS_DIR: /data/apps
+      STACKPILOT_FILE_WORKSPACE_DIR: /data/files
+      STACKPILOT_BACKUP_DIR: /data/backups
+      STACKPILOT_HOST_PROC_DIR: /host/proc
+      STACKPILOT_HOST_SYS_DIR: /host/sys
+      STACKPILOT_HOST_LOG_DIR: /host/var/log
+      STACKPILOT_HOST_DOCKER_VOLUMES_DIR: /host/docker/volumes
+      STACKPILOT_HOST_ROOT_DIR: /host/root
+      STACKPILOT_COMPOSE_HOST_WRITE_ENABLED: ${STACKPILOT_COMPOSE_HOST_WRITE_ENABLED:-true}
+      STACKPILOT_HTTP_PORT: ${STACKPILOT_HTTP_PORT:-32180}
+      STACKPILOT_PUBLIC_HOST: ${STACKPILOT_PUBLIC_HOST:-192.168.1.100}
+    ports:
+      - "${STACKPILOT_HTTP_PORT:-32180}:8080"
+    volumes:
+      - stackpilot_data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /usr/bin/docker:/usr/bin/docker:ro
+      - /usr/libexec/docker/cli-plugins/docker-compose:/usr/libexec/docker/cli-plugins/docker-compose:ro
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - ${STACKPILOT_HOST_LOG_PATH:-/var/log}:/host/var/log:ro
+      - ${STACKPILOT_DOCKER_VOLUMES_HOST_PATH:-/var/lib/docker/volumes}:/host/docker/volumes
+      - ${STACKPILOT_HOST_ROOT_PATH:-/}:/host/root
+    networks:
+      - stackpilot_net
+
+networks:
+  stackpilot_net:
+    name: stackpilot-prod_net
+    driver: bridge
+
+volumes:
+  stackpilot_data:
+    name: stackpilot-prod_data
