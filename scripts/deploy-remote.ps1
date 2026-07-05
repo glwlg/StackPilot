@@ -293,9 +293,9 @@ fi
   scp $installer "$target`:/tmp/stackpilot-host-install.sh"
   if ($SudoPassword) {
     $sudoPasswordB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($SudoPassword))
-    ssh $target "STACKPILOT_SUDO_PASSWORD_B64='$sudoPasswordB64' bash /tmp/stackpilot-host-install.sh && rm -f /tmp/stackpilot-host-install.sh"
+    ssh $target "sed -i 's/\r$//' /tmp/stackpilot-host-install.sh && STACKPILOT_SUDO_PASSWORD_B64='$sudoPasswordB64' bash /tmp/stackpilot-host-install.sh && rm -f /tmp/stackpilot-host-install.sh"
   } else {
-    ssh $target "bash /tmp/stackpilot-host-install.sh && rm -f /tmp/stackpilot-host-install.sh"
+    ssh $target "sed -i 's/\r$//' /tmp/stackpilot-host-install.sh && bash /tmp/stackpilot-host-install.sh && rm -f /tmp/stackpilot-host-install.sh"
   }
 } finally {
   if ((Get-Location).Path -like "*\frontend") {
