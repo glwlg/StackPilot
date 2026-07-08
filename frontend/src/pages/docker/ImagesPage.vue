@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Download, Image as ImageIcon, ListChecks, RefreshCw, Search, Trash2 } from 'lucide-vue-next'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import ActionConfirmDialog from '@/components/shared/ActionConfirmDialog.vue'
@@ -7,10 +7,14 @@ import DataTable from '@/components/shared/DataTable.vue'
 import EmptyState from '@/components/shared/EmptyState.vue'
 import ErrorState from '@/components/shared/ErrorState.vue'
 import LoadingState from '@/components/shared/LoadingState.vue'
+import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
+import { useRouteQueryState } from '@/composables/useRouteQueryState'
 import { formatBytes, formatDate } from '@/components/shared/Formatters'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
+import { useTargetStore } from '@/stores/target'
 
+const target = useTargetStore()
 const rows = ref<any[]>([])
 const cleanupPlan = ref<any | null>(null)
 const error = ref('')
@@ -27,6 +31,8 @@ const elapsedSeconds = ref(0)
 const scanTimer = ref<number | null>(null)
 const query = ref('')
 const selectedImageIds = ref<string[]>([])
+
+useRouteQueryState('q', query, { defaultValue: '' })
 
 const loading = computed(() => loadingImages.value || loadingPlan.value)
 const trimmedImageName = computed(() => imageName.value.trim())
@@ -69,7 +75,7 @@ const batchImageDeleteConfirmReady = computed(() =>
 
 const pullConfirmMessage = computed(() =>
   trimmedImageName.value
-    ? `镜像：${trimmedImageName.value}。来源：${pullSource.value}。拉取会占用网络带宽和本机磁盘空间，镜像层较大时可能持续数分钟。`
+    ? `镜像：${trimmedImageName.value}。来源：${pullSource.value}。拉取会占用网络带宽和目标磁盘空间，镜像层较大时可能持续数分钟。`
     : '',
 )
 
@@ -94,7 +100,13 @@ async function load(clearStatus = true) {
   loadingImages.value = true
   loadingPlan.value = true
   startTimer()
-  stackpilotApi.images()
+  if (!target.scope) {
+    loadingImages.value = false
+    loadingPlan.value = false
+    stopTimerIfDone()
+    return
+  }
+  stackpilotApi.images(target.scope)
     .then((imageRows) => {
       rows.value = imageRows
     })
@@ -105,7 +117,7 @@ async function load(clearStatus = true) {
       loadingImages.value = false
       stopTimerIfDone()
     })
-  stackpilotApi.imageCleanupPlan()
+  stackpilotApi.imageCleanupPlan(target.scope)
     .then((plan) => {
       cleanupPlan.value = plan
     })
@@ -166,7 +178,7 @@ async function confirmPull() {
   pulling.value = true
   try {
     const image = trimmedImageName.value
-    await stackpilotApi.pullImage(image)
+    await stackpilotApi.pullImage(image, target.scope)
     imageName.value = ''
     pendingPull.value = false
     await load(false)
@@ -186,7 +198,7 @@ async function confirmDelete() {
   try {
     const imageId = pendingDelete.value.id
     const image = imageLabel(pendingDelete.value)
-    await stackpilotApi.removeImage(imageId)
+    await stackpilotApi.removeImage(imageId, false, target.scope)
     pendingDelete.value = null
     selectedImageIds.value = selectedImageIds.value.filter((id) => id !== imageId)
     await load(false)
@@ -205,7 +217,7 @@ async function confirmBatchDelete() {
   status.value = ''
   submittingTask.value = true
   try {
-    const result = await stackpilotApi.removeImages(targets.map((item: any) => item.id))
+    const result = await stackpilotApi.removeImages(targets.map((item: any) => item.id), false, target.scope)
     selectedImageIds.value = []
     pendingBatchDelete.value = false
     await load(false)
@@ -230,6 +242,7 @@ function closeDeleteDialog() {
 }
 
 onMounted(load)
+watch(() => target.scopeQuery, () => load())
 onBeforeUnmount(() => {
   if (scanTimer.value) window.clearInterval(scanTimer.value)
 })
@@ -247,6 +260,7 @@ onBeforeUnmount(() => {
       <span class="muted">恢复 Docker 连接后可执行镜像拉取和删除。</span>
     </ErrorState>
     <div v-if="status" class="alert">{{ status }}</div>
+    <TargetCapabilityGate capability="docker" single>
     <section v-if="loading" class="panel panel-flat">
       <LoadingState
         title="正在扫描镜像"
@@ -389,5 +403,6 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </ActionConfirmDialog>
+    </TargetCapabilityGate>
   </section>
 </template>

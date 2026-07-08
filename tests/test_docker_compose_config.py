@@ -406,3 +406,40 @@ def test_save_compose_uses_selected_label_file_and_backup(tmp_path, monkeypatch)
     assert compose_path.read_text(encoding="utf-8") == updated
     assert result["host_path"] == "/srv/demo/docker-compose.yml"
     assert Path(result["backup_path"]).read_text(encoding="utf-8") == VALID_COMPOSE
+
+
+def test_compose_update_plan_is_executable(tmp_path, monkeypatch):
+    _prepare_project(tmp_path, monkeypatch)
+    labels = {
+        "com.docker.compose.project": SAFE_PROJECT,
+        "com.docker.compose.service": "web",
+    }
+    monkeypatch.setattr(docker_service, "get_docker_client", lambda: _FakeClient([_FakeComposeContainer(labels)]))
+
+    plan = docker_service.compose_project_update_plan(SAFE_PROJECT)
+
+    assert plan["executable"] is True
+    assert plan["steps"][-1] == "发布项目服务"
+    assert plan["services"][0]["service"] == "web"
+
+
+def test_compose_project_update_runs_up_with_selected_config(tmp_path, monkeypatch):
+    compose_path = _prepare_project(tmp_path, monkeypatch)
+    calls = []
+
+    class FakeCompletedProcess:
+        returncode = 0
+        stdout = "ok"
+        stderr = ""
+
+    monkeypatch.setattr(docker_service, "get_docker_client", lambda: _FakeClient([]))
+    monkeypatch.setattr(docker_service.shutil, "which", lambda command: "/usr/bin/docker" if command == "docker" else None)
+    monkeypatch.setattr(docker_service.subprocess, "run", lambda command, **kwargs: calls.append((command, kwargs)) or FakeCompletedProcess())
+
+    result = docker_service.compose_project_update(SAFE_PROJECT, str(compose_path))
+
+    assert result["published"] is True
+    assert result["action"] == "up"
+    assert calls[0][0] == ["docker", "compose", "version"]
+    assert calls[1][0] == ["docker", "compose", "-p", SAFE_PROJECT, "-f", str(compose_path), "up", "-d"]
+    assert calls[1][1]["cwd"] == str(compose_path.parent)

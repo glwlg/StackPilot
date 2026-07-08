@@ -9,12 +9,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import auth, backups, bootstrap, chatops, docker, files, marketplace, monitoring, overview, plugins, system, vps
+from app.api import auth, backups, batches, bootstrap, chatops, docker, files, marketplace, monitoring, overview, plugins, system, tasks, targets, vps
 from app.api import settings as settings_api
 from app.core.config import settings
 from app.core.database import SessionLocal, init_db
 from app.services.plugin_service import ensure_builtin_plugins
 from app.services.backup_service import run_backup_scheduler
+from app.services.server_asset_service import ensure_control_plane_server
 
 API_PREFIX = "/api"
 API_CACHE_HEADERS = {
@@ -92,6 +93,7 @@ async def prevent_api_response_caching(request: Request, call_next):
 async def startup() -> None:
     await init_db()
     async with SessionLocal() as session:
+        await ensure_control_plane_server(session)
         await ensure_builtin_plugins(session)
         await session.commit()
     app.state.backup_scheduler_stop = asyncio.Event()
@@ -112,6 +114,9 @@ app.include_router(bootstrap.router, prefix=API_PREFIX)
 app.include_router(auth.router, prefix=API_PREFIX)
 app.include_router(overview.router, prefix=API_PREFIX)
 app.include_router(vps.router, prefix=API_PREFIX)
+app.include_router(targets.router, prefix=API_PREFIX)
+app.include_router(batches.router, prefix=API_PREFIX)
+app.include_router(tasks.router, prefix=API_PREFIX)
 app.include_router(docker.router, prefix=API_PREFIX)
 app.include_router(docker.websocket_router, prefix=API_PREFIX)
 app.include_router(system.websocket_router, prefix=API_PREFIX)

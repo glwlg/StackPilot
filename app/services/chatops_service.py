@@ -1,85 +1,98 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from app.services.docker_service import container_action, list_containers, remove_container
-from app.services.monitor_service import monitoring_payload
+from app.services.docker_service import container_action, remove_container
+from app.services.batch_service import create_ops_batch, serialize_batch
+from app.services.runner_service import is_local_server
 from app.services.task_service import step
+from app.services.target_service import TargetScope, capabilities_for_servers, capability_status, resolve_target_scope
 
 
-async def run_chatops(session: AsyncSession, message: str) -> dict:
-    _ = session
+CHATOPS_DOCKER_TARGET_UNAVAILABLE = "当前目标不支持容器变更，请切换具备 Docker 能力的服务器或重新探测能力。"
+
+
+async def run_chatops(session: AsyncSession, message: str, target_scope: TargetScope) -> dict:
     normalized = message.strip()
+    resolution = await resolve_target_scope(session, target_scope, allow_multi=True)
     confirmation_payload = _high_risk_container_request(normalized)
     if confirmation_payload is not None:
+        if len(resolution.servers) != 1:
+            return _chatops_unavailable(
+                normalized,
+                "请选择单台 Docker 目标服务器后执行容器变更。",
+                step("识别目标", "failed", f"{len(resolution.servers)} 台服务器"),
+            )
+        target = resolution.servers[0]
+        capabilities = await capabilities_for_servers(session, [target.id])
+        if not is_local_server(target) or capability_status(capabilities.get(target.id, {}), "docker") != "available":
+            return _chatops_unavailable(
+                normalized,
+                CHATOPS_DOCKER_TARGET_UNAVAILABLE,
+                step("检查目标", "failed", target.name),
+            )
+        action_payload = _chatops_action_payload(confirmation_payload, target_scope)
+        if action_payload is None:
+            return _chatops_unavailable(
+                normalized,
+                "请在当前目标的容器列表选择具体容器后执行该操作。",
+                step("确认对象", "failed", "未指定容器"),
+            )
         confirmations = [
             {
                 "title": confirmation_payload["title"],
-                "message": f"目标容器：{confirmation_payload['container_name']}",
+                "message": f"目标服务器：{target.name}",
                 "status": "pending",
-                "action": confirmation_payload["action"],
+                "action": action_payload,
             }
         ]
         return {
-            "answer": "已识别高风险容器操作，请确认影响范围后执行。",
+            "answer": "已识别容器变更，请确认目标和容器后执行。",
             "confirmations": confirmations,
             "operation": {
                 "status": "waiting_confirmation",
                 "risk_level": "high",
                 "steps": [
-                    step("识别目标", "done", confirmation_payload["container_name"]),
+                    step("识别目标", "done", target.name),
                     step("确认影响", "waiting_confirmation", "等待管理员确认"),
                     step("执行操作", "pending", "确认后执行"),
-                    step("验证结果", "pending", "执行后刷新容器状态"),
+                    step("验证结果", "pending", "执行后查看任务结果"),
                 ],
             },
         }
 
-    plan = [
-        step("读取服务器与 Docker 状态"),
-        step("识别异常容器和资源压力"),
-        step("生成检查结论"),
-    ]
-    _ = plan
-    containers = list_containers(all_containers=True)
-    monitoring = monitoring_payload()
-    abnormal = [item for item in containers if item["status"] != "running" or item.get("health") == "unhealthy"]
-    high_memory = [
-        item
-        for item in containers
-        if (item.get("stats", {}).get("memory_percent") or 0) >= 75 and item["status"] == "running"
-    ]
-    summary_parts = [
-        f"当前 Docker 容器 {len(containers)} 个，运行中 {sum(1 for item in containers if item['status'] == 'running')} 个。",
-        f"CPU 使用率 {monitoring['system']['cpu_percent']}%，内存使用率 {monitoring['system']['memory']['percent']}%，磁盘使用率 {monitoring['system']['disk']['percent']}%。",
-    ]
-    if abnormal:
-        summary_parts.append("需要关注的容器：" + "、".join(item["name"] for item in abnormal[:6]) + "。")
-    if high_memory:
-        summary_parts.append("内存占用较高：" + "、".join(item["name"] for item in high_memory[:6]) + "。")
-    if not abnormal and not high_memory:
-        summary_parts.append("未发现异常容器或明显资源压力。")
-
-    steps = [
-        step("读取服务器与 Docker 状态", "done", "已获取系统指标和容器列表"),
-        step("识别异常容器和资源压力", "done", f"异常 {len(abnormal)} 个，高内存 {len(high_memory)} 个"),
-        step("生成检查结论", "done", "已生成"),
-    ]
+    operation_type, params = _chatops_readonly_operation(normalized)
+    batch = await create_ops_batch(
+        session,
+        target_scope=target_scope,
+        operation_type=operation_type,
+        params=params,
+        concurrency=3,
+        created_by="chatops",
+    )
+    batch_payload = await serialize_batch(session, batch)
+    summary = batch_payload["summary"]
+    answer = f"已为 {len(resolution.servers)} 台目标创建任务：{batch.title}。成功 {summary['success']} 台，失败 {summary['failed']} 台。"
     result = {
         "message": normalized,
-        "answer": "\n".join(summary_parts),
-        "abnormal_containers": abnormal,
-        "high_memory_containers": high_memory,
-        "monitoring": monitoring,
+        "answer": answer,
+        "batch": batch_payload,
     }
-    return {"operation": {"status": "success", "risk_level": "low", "steps": steps}, **result}
+    steps = [
+        step("解析目标", "done", f"{len(resolution.servers)} 台服务器"),
+        step("创建任务", "done", batch.title),
+        step("汇总结果", "done", f"成功 {summary['success']} 台，失败 {summary['failed']} 台"),
+    ]
+    return {"operation": {"status": batch.status, "risk_level": batch.risk_level, "steps": steps}, **result}
 
 
-async def approve_chatops_action(action: dict[str, Any]) -> dict[str, Any]:
+async def approve_chatops_action(session: AsyncSession, action: dict[str, Any]) -> dict[str, Any]:
+    await _ensure_chatops_docker_target(session, action)
     result = await run_in_threadpool(_run_chatops_action, action)
     return {
         "answer": "操作已执行，请刷新容器列表确认最新状态。",
@@ -91,6 +104,22 @@ async def approve_chatops_action(action: dict[str, Any]) -> dict[str, Any]:
                 step("确认影响", "done", _chatops_action_detail(action)),
                 step("执行操作", "done", _chatops_action_detail(action)),
                 step("验证结果", "success", "操作请求已完成"),
+            ],
+        },
+    }
+
+
+def _chatops_unavailable(message: str, answer: str, failed_step: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "message": message,
+        "answer": answer,
+        "operation": {
+            "status": "unavailable",
+            "risk_level": "high",
+            "steps": [
+                failed_step,
+                step("执行操作", "pending", "等待可用目标"),
+                step("验证结果", "pending", "执行后查看任务结果"),
             ],
         },
     }
@@ -111,21 +140,55 @@ def _high_risk_container_request(message: str) -> dict | None:
         title = "停止容器"
     if not action:
         return None
-    containers = list_containers(all_containers=True)
-    target = None
-    for item in containers:
-        name = str(item["name"])
-        image = str(item["image"])
-        if name.lower() in lowered or any(part and part in lowered for part in name.lower().split("-")) or image.lower() in lowered:
-            target = item
-            break
-    if target is None:
+    return {"title": title, "operation": action, "container_ref": _container_ref_from_message(message)}
+
+
+def _chatops_action_payload(confirmation: dict[str, Any], target_scope: TargetScope) -> dict[str, Any] | None:
+    container_ref = str(confirmation.get("container_ref") or "").strip()
+    if not container_ref:
         return None
-    if action == "remove":
-        action_payload = {"type": "remove_container", "container_id": target["id"], "container_name": target["name"], "force": target["status"] == "running"}
-    else:
-        action_payload = {"type": "container_action", "container_id": target["id"], "container_name": target["name"], "action": action}
-    return {"title": title, "container_name": target["name"], "action": action_payload}
+    operation = str(confirmation.get("operation") or "")
+    if operation == "remove":
+        return {
+            "type": "remove_container",
+            "target_scope": target_scope.to_payload(),
+            "container_id": container_ref,
+            "container_name": container_ref,
+            "force": False,
+        }
+    return {
+        "type": "container_action",
+        "target_scope": target_scope.to_payload(),
+        "container_id": container_ref,
+        "container_name": container_ref,
+        "action": operation,
+    }
+
+
+def _container_ref_from_message(message: str) -> str:
+    patterns = (
+        r"(?:删除|移除|重启|停止)\s*容器\s*([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})",
+        r"\b(?:restart|stop|remove|delete)\s+(?:container\s+)?([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\b",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, message, re.IGNORECASE)
+        if not match:
+            continue
+        value = match.group(1).strip()
+        if value.lower() not in {"all", "container", "containers"} and value not in {"所有", "全部"}:
+            return value
+    return ""
+
+
+async def _ensure_chatops_docker_target(session: AsyncSession, action: dict[str, Any]) -> None:
+    target_scope = action.get("target_scope")
+    if not target_scope:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请从当前目标重新发起确认")
+    resolution = await resolve_target_scope(session, target_scope, allow_multi=False)
+    target = resolution.servers[0]
+    capabilities = await capabilities_for_servers(session, [target.id])
+    if not is_local_server(target) or capability_status(capabilities.get(target.id, {}), "docker") != "available":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=CHATOPS_DOCKER_TARGET_UNAVAILABLE)
 
 
 def _run_chatops_action(action: dict[str, Any]) -> dict[str, Any]:
@@ -151,3 +214,13 @@ def _chatops_action_detail(action: dict[str, Any]) -> str:
         )
         if part
     )
+
+
+def _chatops_readonly_operation(message: str) -> tuple[str, dict[str, Any]]:
+    lowered = message.lower()
+    if "systemd" in lowered or "服务" in message or "nginx" in lowered or "ssh" in lowered:
+        service = "nginx" if "nginx" in lowered else "ssh"
+        return "systemd-status", {"service": service}
+    if "连通" in message or "连接" in message or "ssh" in lowered:
+        return "connectivity-check", {}
+    return "resource-check", {}

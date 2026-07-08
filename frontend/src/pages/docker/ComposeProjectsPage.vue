@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Box, FilePenLine, Layers, Play, Power, RefreshCw, RotateCw, ScrollText, Search, Trash2 } from 'lucide-vue-next'
 import ActionMenu from '@/components/shared/ActionMenu.vue'
 import ActionConfirmDialog from '@/components/shared/ActionConfirmDialog.vue'
@@ -9,9 +9,13 @@ import StatusBadge from '@/components/shared/StatusBadge.vue'
 import DetailDrawer from '@/components/shared/DetailDrawer.vue'
 import EmptyState from '@/components/shared/EmptyState.vue'
 import LoadingState from '@/components/shared/LoadingState.vue'
+import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
+import { useRouteQueryState } from '@/composables/useRouteQueryState'
 import { notifySuccess } from '@/services/notifications'
 import { stackpilotApi } from '@/services/stackpilot'
+import { useTargetStore } from '@/stores/target'
 
+const target = useTargetStore()
 const rows = ref<any[]>([])
 const loadFailed = ref(false)
 const status = ref('')
@@ -24,6 +28,8 @@ const pendingDeleteProject = ref<any | null>(null)
 const pendingRuntimeAction = ref<{ project: any; action: 'up' | 'down' | 'restart' } | null>(null)
 const deleteDeploymentManifest = ref(false)
 const deleteBusy = ref(false)
+
+useRouteQueryState('q', query, { defaultValue: '' })
 
 const metrics = computed(() => ({
   projects: rows.value.length,
@@ -202,7 +208,7 @@ async function runComposeAction(project: any, action: 'up' | 'down' | 'restart')
   actionBusy.value = true
   status.value = `${composeActionLabel(action)}：${project.name}`
   try {
-    await stackpilotApi.composeProjectAction(project.name, action)
+    await stackpilotApi.composeProjectAction(project.name, action, undefined, target.scope)
     selectedProject.value = null
     notifySuccess(`${composeActionLabel(action)}已执行：${project.name}`)
     await load(false)
@@ -227,7 +233,7 @@ async function deleteComposeProject() {
   deleteBusy.value = true
   status.value = `删除项目：${projectName}`
   try {
-    const result = await stackpilotApi.removeComposeProject(projectName, { delete_manifest: deleteDeploymentManifest.value })
+    const result = await stackpilotApi.removeComposeProject(projectName, { delete_manifest: deleteDeploymentManifest.value }, target.scope)
     selectedProject.value = null
     pendingDeleteProject.value = null
     deleteDeploymentManifest.value = false
@@ -247,7 +253,8 @@ async function load(clearStatus = true) {
   loadFailed.value = false
   if (clearStatus) status.value = ''
   try {
-    rows.value = await stackpilotApi.composeProjects()
+    if (!target.scope) return
+    rows.value = await stackpilotApi.composeProjects(target.scope)
   } catch {
     rows.value = []
     selectedProject.value = null
@@ -258,6 +265,7 @@ async function load(clearStatus = true) {
 }
 
 onMounted(load)
+watch(() => target.scopeQuery, () => load())
 </script>
 
 <template>
@@ -266,6 +274,7 @@ onMounted(load)
       <button class="btn" :disabled="loading" @click="load()"><RefreshCw :size="17" />刷新</button>
     </PageHeader>
     <div v-if="status" class="alert">{{ status }}</div>
+    <TargetCapabilityGate capability="docker" single>
     <section v-if="rows.length" class="docker-compose-hero">
       <div class="docker-hero-copy">
         <StatusBadge :status="attentionProjects.length ? 'warning' : 'running'" :label="attentionProjects.length ? '需要关注' : '运行稳定'" />
@@ -426,10 +435,11 @@ onMounted(load)
           <RouterLink
             v-for="file in selectedProject.config_files"
             :key="file.host_path"
-            class="docker-focus-item"
+            class="docker-focus-item compose-config-link"
+            :title="file.host_path"
             :to="{ name: 'ComposeConfig', params: { name: selectedProject.name }, query: { path: file.host_path } }"
           >
-            <span class="mono text-ellipsis">{{ file.host_path }}</span>
+            <span class="mono compose-config-path">{{ file.host_path }}</span>
             <StatusBadge :status="composeFileStatus(file)" :label="file.status_label" />
           </RouterLink>
         </div>
@@ -475,9 +485,11 @@ onMounted(load)
     <ComposeLogDrawer
       :open="Boolean(composeLogTarget)"
       :project="composeLogTarget?.project || null"
+      :target-scope="target.scope"
       :initial-service="composeLogTarget?.service"
       :initial-container="composeLogTarget?.container"
       @close="closeComposeLogs"
     />
+    </TargetCapabilityGate>
   </section>
 </template>

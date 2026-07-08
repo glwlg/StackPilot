@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Database, RefreshCw, Trash2 } from 'lucide-vue-next'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import ActionConfirmDialog from '@/components/shared/ActionConfirmDialog.vue'
@@ -7,11 +7,14 @@ import StatusBadge from '@/components/shared/StatusBadge.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
 import DetailDrawer from '@/components/shared/DetailDrawer.vue'
 import VolumeCard from '@/components/docker/VolumeCard.vue'
+import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
 import { formatBytes } from '@/components/shared/Formatters'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
+import { useTargetStore } from '@/stores/target'
 import type { DockerVolume } from '@/types'
 
+const target = useTargetStore()
 const rows = ref<DockerVolume[]>([])
 const error = ref('')
 const status = ref('')
@@ -39,7 +42,8 @@ async function load(clearStatus = true) {
   error.value = ''
   if (clearStatus) status.value = ''
   try {
-    rows.value = await stackpilotApi.volumes()
+    if (!target.scope) return
+    rows.value = await stackpilotApi.volumes(target.scope)
   } catch (err) {
     rows.value = []
     selected.value = null
@@ -56,7 +60,7 @@ async function confirmDelete() {
   submittingTask.value = true
   try {
     const volumeName = pendingDelete.value.name
-    await stackpilotApi.removeVolume(volumeName)
+    await stackpilotApi.removeVolume(volumeName, false, target.scope)
     selected.value = null
     pendingDelete.value = null
     selectedVolumeNames.value = selectedVolumeNames.value.filter((name) => name !== volumeName)
@@ -81,7 +85,7 @@ async function confirmBatchDelete() {
   status.value = ''
   submittingTask.value = true
   try {
-    const result = await stackpilotApi.removeVolumes(targets.map((row) => row.name))
+    const result = await stackpilotApi.removeVolumes(targets.map((row) => row.name), false, target.scope)
     selectedVolumeNames.value = []
     pendingBatchDelete.value = false
     selected.value = null
@@ -149,6 +153,7 @@ function openBatchDeleteDialog() {
 }
 
 onMounted(load)
+watch(() => target.scopeQuery, () => load())
 </script>
 
 <template>
@@ -158,6 +163,7 @@ onMounted(load)
     </PageHeader>
     <div v-if="error" class="alert alert-danger">{{ error }} 恢复 Docker 连接后可继续管理数据卷。</div>
     <div v-if="status" class="alert">{{ status }}</div>
+    <TargetCapabilityGate capability="docker" single>
     <section class="panel">
       <div v-if="rows.length" class="panel-header">
         <h2 class="panel-title">数据卷清理</h2>
@@ -254,5 +260,6 @@ onMounted(load)
         </div>
       </div>
     </ActionConfirmDialog>
+    </TargetCapabilityGate>
   </section>
 </template>

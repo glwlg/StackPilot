@@ -13,6 +13,7 @@ frontend/dist/
 data/
 docs/audit-screenshots/
 docs/audits/
+output/
 *.log
 *.pid
 *.db

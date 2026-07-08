@@ -41,21 +41,23 @@ const syncStatus = computed(() => {
 <template>
   <section class="panel vps-inventory-panel" :class="{ 'vps-inventory-panel-compact': diff && !hasIssues }">
     <div class="panel-header">
-      <div>
+      <div class="vps-inventory-heading">
         <h2 class="panel-title">Sing-Box-Plus 清单</h2>
         <p v-if="diff && hasIssues" class="muted mono inventory-path">{{ diff.inventory_path }}</p>
         <p v-else-if="error" class="muted">{{ error }}</p>
       </div>
-      <StatusBadge :status="syncStatus.status" :label="syncStatus.label" />
-      <div class="toolbar">
-        <button class="btn" type="button" :disabled="loading" @click="$emit('refresh')">
-          <RefreshCw :size="16" />
-          刷新差异
-        </button>
-        <button class="btn btn-primary" type="button" :disabled="syncing || loading || !diff" @click="$emit('sync')">
-          <UploadCloud :size="16" />
-          {{ syncing ? '同步中' : '同步清单' }}
-        </button>
+      <div class="vps-inventory-actions">
+        <StatusBadge :status="syncStatus.status" :label="syncStatus.label" />
+        <div class="toolbar">
+          <button class="btn" type="button" :disabled="loading" @click="$emit('refresh')">
+            <RefreshCw :size="16" />
+            刷新差异
+          </button>
+          <button class="btn btn-primary" type="button" :disabled="syncing || loading || !diff" @click="$emit('sync')">
+            <UploadCloud :size="16" />
+            {{ syncing ? '同步中' : '同步清单' }}
+          </button>
+        </div>
       </div>
     </div>
     <div v-if="diff && !hasIssues" class="inventory-compact-row">

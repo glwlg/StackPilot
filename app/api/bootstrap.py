@@ -5,7 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.core.database import get_session
 from app.core.security import create_access_token, hash_password
-from app.models import Server, User
+from app.models import User
+from app.services.server_asset_service import ensure_control_plane_server
 
 router = APIRouter(prefix="/bootstrap", tags=["bootstrap"])
 
@@ -38,7 +39,7 @@ async def bootstrap(payload: BootstrapRequest, session: AsyncSession = Depends(g
         is_active=True,
     )
     session.add(user)
-    session.add(Server(name="本机服务器", host="localhost", port=22, auth_type="local-docker-socket", tags=["prod"]))
+    await ensure_control_plane_server(session)
     await session.flush()
     token = create_access_token(str(user.id), {"role": user.role})
     return {"access_token": token, "token_type": "bearer", "user": serialize_user(user)}

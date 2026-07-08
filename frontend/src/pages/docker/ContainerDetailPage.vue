@@ -9,10 +9,12 @@ import { formatBytes } from '@/components/shared/Formatters'
 import { stackpilotApi } from '@/services/stackpilot'
 import { notifySuccess } from '@/services/notifications'
 import { formatError } from '@/services/api'
+import { useTargetStore } from '@/stores/target'
 import type { DockerContainer } from '@/types'
 
 const route = useRoute()
 const router = useRouter()
+const target = useTargetStore()
 const detail = ref<DockerContainer | null>(null)
 const logs = ref('')
 const error = ref('')
@@ -31,7 +33,7 @@ async function load() {
     const id = String(route.params.id)
     await Promise.all([
       stackpilotApi
-        .container(id)
+        .container(id, target.scope)
         .then((container) => {
           detail.value = container
         })
@@ -39,7 +41,7 @@ async function load() {
           detailLoading.value = false
         }),
       stackpilotApi
-        .containerLogs(id, 400)
+        .containerLogs(id, 400, target.scope)
         .then((logPayload) => {
           logs.value = logPayload.logs
         })
@@ -62,14 +64,14 @@ async function confirmAction() {
   try {
     const name = detail.value.name
     if (pending.value === 'delete') {
-      await stackpilotApi.removeContainer(detail.value.id, detail.value.status === 'running')
+      await stackpilotApi.removeContainer(detail.value.id, detail.value.status === 'running', target.scope)
       pending.value = null
       notifySuccess(`删除已执行：${name}`)
       await router.push('/docker/containers')
       return
     }
     const action = pending.value
-    detail.value = await stackpilotApi.containerAction(detail.value.id, action)
+    detail.value = await stackpilotApi.containerAction(detail.value.id, action, target.scope)
     pending.value = null
     notifySuccess(`${actionName(action)}已执行：${name}`)
     await load()
@@ -131,6 +133,7 @@ async function scrollToLogsIfRequested() {
 }
 
 onMounted(load)
+watch(() => target.scopeQuery, load)
 watch(() => route.hash, () => {
   void scrollToLogsIfRequested()
 })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
@@ -10,6 +10,7 @@ import StatusBadge from '@/components/shared/StatusBadge.vue'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
 import { useAuthStore } from '@/stores/auth'
+import { useTargetStore } from '@/stores/target'
 import type { DockerContainer } from '@/types'
 
 type ConnectionState = 'idle' | 'connecting' | 'connected' | 'disconnecting' | 'closed' | 'failed'
@@ -22,6 +23,7 @@ type TerminalMessage =
 
 const route = useRoute()
 const auth = useAuthStore()
+const target = useTargetStore()
 const detail = ref<DockerContainer | null>(null)
 const workdir = ref('')
 const user = ref('')
@@ -66,6 +68,7 @@ const connectBlockedReason = computed(() => {
   if (error.value) return '需要先恢复容器详情。'
   if (!detail.value) return '需要先加载容器。'
   if (auth.user?.role !== 'admin') return '需要管理员权限。'
+  if (!target.scope) return '请选择单台 Docker 目标服务器。'
   if (detail.value.status !== 'running') return '容器当前不是运行状态。'
   if (isBusy.value || isConnected.value) return '终端会话已打开。'
   return ''
@@ -76,7 +79,7 @@ async function load() {
   error.value = ''
   loading.value = true
   try {
-    detail.value = await stackpilotApi.container(String(route.params.id))
+    detail.value = await stackpilotApi.container(String(route.params.id), target.scope)
   } catch (err) {
     detail.value = null
     error.value = formatError(err)
@@ -255,6 +258,7 @@ function buildTerminalUrl(token: string) {
   })
   if (workdir.value.trim()) params.set('workdir', workdir.value.trim())
   if (user.value.trim()) params.set('user', user.value.trim())
+  if (target.scopeQuery) params.set('target_scope', target.scopeQuery)
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   const containerId = encodeURIComponent(String(route.params.id))
   return `${protocol}//${window.location.host}/api/docker/containers/${containerId}/terminal?${params.toString()}`
@@ -272,6 +276,11 @@ function handleWindowResize() {
 onMounted(async () => {
   await load()
   window.addEventListener('resize', handleWindowResize)
+})
+
+watch(() => target.scopeQuery, () => {
+  if (isConnected.value || isBusy.value) disconnectTerminal()
+  void load()
 })
 
 onBeforeUnmount(() => {

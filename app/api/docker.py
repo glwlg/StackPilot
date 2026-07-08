@@ -8,11 +8,16 @@ from starlette.websockets import WebSocketState
 from starlette.concurrency import run_in_threadpool
 
 from app.core.deps import get_current_user, require_admin
+from app.core.database import SessionLocal, get_session
 from app.core.websocket_auth import authenticate_websocket_admin
+from app.services.runner_service import is_local_server
+from app.services.target_service import capabilities_for_servers, capability_status, resolve_target_scope
 from app.services import docker_service
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/docker", tags=["docker"], dependencies=[Depends(get_current_user)])
 websocket_router = APIRouter(prefix="/docker", tags=["docker"])
+DOCKER_TARGET_UNAVAILABLE = "当前目标不支持 Docker 管理，请切换具备 Docker 能力的服务器或重新探测能力。"
 
 
 class ContainerActionRequest(BaseModel):
@@ -43,6 +48,11 @@ class PullImageRequest(BaseModel):
 
 class ComposeActionRequest(BaseModel):
     action: str = Field(..., pattern="^(start|stop|restart|up|down)$")
+    config_path: str | None = Field(default=None, min_length=1, max_length=1000)
+
+
+class ComposeUpdateRequest(BaseModel):
+    config_path: str | None = Field(default=None, min_length=1, max_length=1000)
 
 
 class ComposeDeleteRequest(BaseModel):
@@ -78,10 +88,15 @@ async def container_terminal(websocket: WebSocket, container_id: str):
     rows = _terminal_dimension(websocket.query_params.get("rows"), 30, 6, 80)
     workdir = str(websocket.query_params.get("workdir") or "")[:400]
     exec_user = str(websocket.query_params.get("user") or "")[:120]
+    target_scope = str(websocket.query_params.get("target_scope") or "").strip()
     session: docker_service.DockerExecSession | None = None
     output_task: asyncio.Task[None] | None = None
     try:
         await websocket.send_json({"type": "status", "status": "connecting"})
+        if not target_scope:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请选择单台 Docker 目标服务器")
+        async with SessionLocal() as db:
+            await _ensure_local_docker_target(db, target_scope)
         session = await run_in_threadpool(
             docker_service.open_container_exec_session,
             container_id,
@@ -162,39 +177,70 @@ def _http_detail_message(detail: Any) -> str:
 
 
 @router.get("/summary")
-async def summary():
+async def summary(target_scope: str = Query(..., min_length=1, max_length=2000), session: AsyncSession = Depends(get_session)):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.docker_summary)
 
 
 @router.get("/containers")
-async def containers(include_stats: bool = False):
+async def containers(include_stats: bool = False, target_scope: str = Query(..., min_length=1, max_length=2000), session: AsyncSession = Depends(get_session)):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.list_containers, all_containers=True, include_stats=include_stats)
 
 
 @router.get("/containers/{container_id}")
-async def container_detail(container_id: str):
+async def container_detail(
+    container_id: str,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.container_detail, container_id)
 
 
 @router.get("/containers/{container_id}/logs")
-async def container_logs(container_id: str, tail: int = 300):
+async def container_logs(
+    container_id: str,
+    tail: int = 300,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     logs = await run_in_threadpool(docker_service.container_logs, container_id, tail=tail)
     return {"container_id": container_id, "logs": logs}
 
 
 @router.post("/containers/{container_id}/actions", dependencies=[Depends(require_admin)])
-async def container_action(container_id: str, payload: ContainerActionRequest):
+async def container_action(
+    container_id: str,
+    payload: ContainerActionRequest,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.container_action, container_id, payload.action)
 
 
 @router.delete("/containers/{container_id}", dependencies=[Depends(require_admin)])
-async def remove_container(container_id: str, payload: RemoveRequest | None = None):
+async def remove_container(
+    container_id: str,
+    payload: RemoveRequest | None = None,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     options = payload or RemoveRequest()
     return await run_in_threadpool(docker_service.remove_container, container_id, options.force)
 
 
 @router.post("/containers/{container_id}/exec", dependencies=[Depends(require_admin)])
-async def container_exec(container_id: str, payload: ContainerExecRequest):
+async def container_exec(
+    container_id: str,
+    payload: ContainerExecRequest,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(
         docker_service.exec_in_container,
         container_id,
@@ -205,69 +251,126 @@ async def container_exec(container_id: str, payload: ContainerExecRequest):
 
 
 @router.get("/images")
-async def images():
+async def images(target_scope: str = Query(..., min_length=1, max_length=2000), session: AsyncSession = Depends(get_session)):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.list_images)
 
 
 @router.get("/images/cleanup-plan")
-async def image_cleanup_plan():
+async def image_cleanup_plan(target_scope: str = Query(..., min_length=1, max_length=2000), session: AsyncSession = Depends(get_session)):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.image_cleanup_plan)
 
 
 @router.post("/images/pull", dependencies=[Depends(require_admin)])
-async def pull_image(payload: PullImageRequest):
+async def pull_image(
+    payload: PullImageRequest,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.pull_image, payload.image)
 
 
 @router.delete("/images", dependencies=[Depends(require_admin)])
-async def remove_images(payload: BatchImageDeleteRequest):
+async def remove_images(
+    payload: BatchImageDeleteRequest,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.remove_images, payload.image_ids, payload.force)
 
 
 @router.delete("/images/{image_id}", dependencies=[Depends(require_admin)])
-async def remove_image(image_id: str, payload: RemoveRequest | None = None):
+async def remove_image(
+    image_id: str,
+    payload: RemoveRequest | None = None,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     options = payload or RemoveRequest()
     return await run_in_threadpool(docker_service.remove_image, image_id, options.force)
 
 
 @router.get("/volumes")
-async def volumes():
+async def volumes(target_scope: str = Query(..., min_length=1, max_length=2000), session: AsyncSession = Depends(get_session)):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.list_volumes)
 
 
 @router.delete("/volumes", dependencies=[Depends(require_admin)])
-async def remove_volumes(payload: BatchVolumeDeleteRequest):
+async def remove_volumes(
+    payload: BatchVolumeDeleteRequest,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.remove_volumes, payload.volume_names, payload.force)
 
 
 @router.delete("/volumes/{volume_name}", dependencies=[Depends(require_admin)])
-async def remove_volume(volume_name: str, payload: RemoveRequest | None = None):
+async def remove_volume(
+    volume_name: str,
+    payload: RemoveRequest | None = None,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     options = payload or RemoveRequest()
     return await run_in_threadpool(docker_service.remove_volume, volume_name, options.force)
 
 
 @router.get("/networks")
-async def networks():
+async def networks(target_scope: str = Query(..., min_length=1, max_length=2000), session: AsyncSession = Depends(get_session)):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.list_networks)
 
 
 @router.delete("/networks", dependencies=[Depends(require_admin)])
-async def remove_networks(payload: BatchNetworkDeleteRequest):
+async def remove_networks(
+    payload: BatchNetworkDeleteRequest,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.remove_networks, payload.network_ids)
 
 
 @router.delete("/networks/{network_id}", dependencies=[Depends(require_admin)])
-async def remove_network(network_id: str):
+async def remove_network(
+    network_id: str,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.remove_network, network_id)
 
 
 @router.get("/compose-projects")
-async def compose_projects():
+async def compose_projects(target_scope: str = Query(..., min_length=1, max_length=2000), session: AsyncSession = Depends(get_session)):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.list_compose_projects)
 
 
+async def _ensure_local_docker_target(session: AsyncSession, target_scope: str) -> None:
+    resolution = await resolve_target_scope(session, target_scope, allow_multi=False)
+    target = resolution.servers[0]
+    capabilities = await capabilities_for_servers(session, [target.id])
+    if capability_status(capabilities.get(target.id, {}), "docker") != "available":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=DOCKER_TARGET_UNAVAILABLE)
+    if not is_local_server(target):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=DOCKER_TARGET_UNAVAILABLE)
+
+
 @router.get("/compose-projects/{project_name}/files")
-async def compose_project_files(project_name: str):
+async def compose_project_files(
+    project_name: str,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.compose_project_files, project_name)
 
 
@@ -280,7 +383,10 @@ async def compose_project_logs(
     container: str | None = Query(default=None, max_length=160),
     since: datetime | None = None,
     until: datetime | None = None,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
 ):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(
         docker_service.compose_project_logs,
         project_name,
@@ -294,23 +400,47 @@ async def compose_project_logs(
 
 
 @router.post("/compose-projects/{project_name}/actions", dependencies=[Depends(require_admin)])
-async def compose_project_action(project_name: str, payload: ComposeActionRequest):
-    return await run_in_threadpool(docker_service.compose_project_action, project_name, payload.action)
+async def compose_project_action(
+    project_name: str,
+    payload: ComposeActionRequest,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
+    return await run_in_threadpool(docker_service.compose_project_action, project_name, payload.action, payload.config_path)
 
 
 @router.delete("/compose-projects/{project_name}", dependencies=[Depends(require_admin)])
-async def remove_compose_project(project_name: str, payload: ComposeDeleteRequest | None = None):
+async def remove_compose_project(
+    project_name: str,
+    payload: ComposeDeleteRequest | None = None,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     options = payload or ComposeDeleteRequest()
     return await run_in_threadpool(docker_service.remove_compose_project, project_name, options.delete_manifest)
 
 
 @router.get("/compose-projects/{project_name}/config")
-async def compose_project_config(project_name: str, path: str | None = Query(default=None, max_length=1000)):
+async def compose_project_config(
+    project_name: str,
+    path: str | None = Query(default=None, max_length=1000),
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.compose_project_config, project_name, path)
 
 
 @router.put("/compose-projects/{project_name}/config", dependencies=[Depends(require_admin)])
-async def save_compose_project_config(project_name: str, payload: ComposeConfigRequest):
+async def save_compose_project_config(
+    project_name: str,
+    payload: ComposeConfigRequest,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     plan = await run_in_threadpool(
         docker_service.compose_config_change_plan,
         project_name,
@@ -339,10 +469,22 @@ async def save_compose_project_config(project_name: str, payload: ComposeConfigR
 
 
 @router.get("/compose-projects/{project_name}/update-plan")
-async def compose_project_update_plan(project_name: str):
+async def compose_project_update_plan(
+    project_name: str,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
     return await run_in_threadpool(docker_service.compose_project_update_plan, project_name)
 
 
 @router.post("/compose-projects/{project_name}/update", dependencies=[Depends(require_admin)])
-async def compose_project_update(project_name: str):
-    return await run_in_threadpool(docker_service.compose_project_update, project_name)
+async def compose_project_update(
+    project_name: str,
+    payload: ComposeUpdateRequest | None = None,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_local_docker_target(session, target_scope)
+    options = payload or ComposeUpdateRequest()
+    return await run_in_threadpool(docker_service.compose_project_update, project_name, options.config_path)

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { CirclePlus, KeyRound, Pencil, RefreshCw, Search, ShieldAlert, Trash2, WandSparkles } from 'lucide-vue-next'
+import { CirclePlus, Eye, Fingerprint, KeyRound, Pencil, RefreshCw, Search, ShieldAlert, Trash2, WandSparkles } from 'lucide-vue-next'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import ResourceBar from '@/components/shared/ResourceBar.vue'
@@ -10,10 +10,11 @@ import ActionConfirmDialog from '@/components/shared/ActionConfirmDialog.vue'
 import VpsInventorySyncPanel from '@/components/vps/VpsInventorySyncPanel.vue'
 import VpsOperationPanel from '@/components/vps/VpsOperationPanel.vue'
 import VpsSubscriptionHealth from '@/components/vps/VpsSubscriptionHealth.vue'
+import { useRouteQueryState } from '@/composables/useRouteQueryState'
 import { formatDate } from '@/components/shared/Formatters'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
-import type { VpsInventoryDiff, VpsOperationRecord, VpsServerRecord } from '@/types'
+import type { CredentialStatus, VpsInventoryDiff, VpsOperationRecord, VpsServerRecord } from '@/types'
 
 const rows = ref<VpsServerRecord[]>([])
 const selected = ref<VpsServerRecord | null>(null)
@@ -33,6 +34,12 @@ const search = ref('')
 const environment = ref('all')
 const inventoryDiff = ref<VpsInventoryDiff | null>(null)
 const operationRows = ref<VpsOperationRecord[]>([])
+const credentialStatus = ref<CredentialStatus | null>(null)
+const credentialLoading = ref(false)
+const credentialConfirming = ref(false)
+
+useRouteQueryState('q', search, { defaultValue: '' })
+useRouteQueryState('env', environment, { defaultValue: 'all', allowedValues: ['all', 'prod', 'staging', 'dev'] })
 
 const form = reactive({
   name: '',
@@ -44,6 +51,8 @@ const form = reactive({
   region: '',
   environment: 'prod',
   subscription_domain: '',
+  private_key: '',
+  host_key_fingerprint: '',
   tags: '',
   notes: '',
 })
@@ -85,18 +94,23 @@ const riskQueue = computed(() => {
 
 const controlSummary = computed(() => {
   if (!rows.value.length) {
-    return { title: '尚未接入 VPS', detail: '添加 VPS 或同步 Sing-Box-Plus 清单后开始巡检。', tone: 'info' }
+    return { title: '尚未接入服务器', detail: '添加 Linux 服务器或同步清单后开始巡检。', tone: 'info' }
   }
   if (riskQueue.value.length) {
     return { title: `${riskQueue.value.length} 项待处理`, detail: riskQueue.value[0], tone: 'warning' }
   }
-  return { title: 'VPS 可维护', detail: 'SSH、服务和公共订阅未发现阻断项。', tone: 'success' }
+  return { title: '服务器可维护', detail: 'SSH、服务和公共订阅未发现阻断项。', tone: 'success' }
 })
 
 function publicSubscription(row: VpsServerRecord | null) {
   const detected = row?.install_config?.detected
   const value = detected && typeof detected === 'object' ? detected.public_subscription : null
   return value && typeof value === 'object' ? value as Record<string, any> : null
+}
+
+function countValue(value: unknown) {
+  const count = Number(value)
+  return Number.isFinite(count) && count >= 0 ? Math.trunc(count) : null
 }
 
 function isWarning(row: VpsServerRecord) {
@@ -133,9 +147,11 @@ function certificateLabel(row: VpsServerRecord) {
 
 function subscriptionLabel(row: VpsServerRecord) {
   const publicResult = publicSubscription(row)
-  if (publicResult) return `${publicResult.node_count ?? 0} 节点`
-  if (!row.subscription_total) return '--'
-  return `${row.subscription_healthy}/${row.subscription_total}`
+  const publicCount = publicResult ? countValue(publicResult.node_count) : null
+  const total = countValue(row.subscription_total)
+  const count = publicCount ?? total
+  if (count == null || (!publicResult && count === 0 && subscriptionStatus(row) === 'unchecked')) return '--'
+  return `${count} 节点`
 }
 
 function subscriptionStatus(row: VpsServerRecord) {
@@ -164,6 +180,44 @@ function serviceLabel(status: string) {
     disabled: '已停用',
   }
   return labels[status] || '未检查'
+}
+
+function credentialLabel(value?: string) {
+  const labels: Record<string, string> = {
+    available: '可用',
+    pending_host_key: '待确认主机指纹',
+    missing: '未配置',
+    pending_verification: '待验证',
+  }
+  return labels[value || 'missing'] || '不可用'
+}
+
+function credentialBadgeStatus(value?: string) {
+  if (value === 'available') return 'available'
+  if (value === 'pending_host_key' || value === 'pending_verification') return 'waiting_confirmation'
+  return value || 'missing'
+}
+
+function hostKeyBadgeStatus(value?: string) {
+  if (value === 'trusted') return 'available'
+  if (value === 'fingerprint_mismatch') return 'failed'
+  if (value === 'pending_trust') return 'waiting_confirmation'
+  return value || 'unknown'
+}
+
+function hostKeyStatusLabel(value?: string) {
+  const labels: Record<string, string> = {
+    trusted: '已确认',
+    pending_trust: '待确认',
+    pending_host_key: '待确认',
+    fingerprint_mismatch: '指纹不一致',
+    unknown: '未获取',
+  }
+  return labels[value || 'unknown'] || '待确认'
+}
+
+function hostKeyNeedsConfirmation() {
+  return Boolean(credentialStatus.value?.host_key_fingerprint && credentialStatus.value.host_key_status !== 'trusted')
 }
 
 function tunnelLabel(row: VpsServerRecord) {
@@ -224,6 +278,8 @@ function resetForm() {
     region: '',
     environment: 'prod',
     subscription_domain: '',
+    private_key: '',
+    host_key_fingerprint: '',
     tags: '',
     notes: '',
   })
@@ -248,6 +304,8 @@ function openEdit(row: VpsServerRecord) {
     region: row.region || '',
     environment: row.environment,
     subscription_domain: row.subscription_domain || '',
+    private_key: '',
+    host_key_fingerprint: '',
     tags: row.tags.join(', '),
     notes: row.notes || '',
   })
@@ -257,7 +315,7 @@ function openEdit(row: VpsServerRecord) {
 }
 
 function payload() {
-  return {
+  const data: Record<string, any> = {
     name: form.name.trim(),
     host: form.host.trim(),
     port: Number(form.port) || 22,
@@ -270,6 +328,9 @@ function payload() {
     tags: form.tags.split(',').map((tag) => tag.trim()).filter(Boolean),
     notes: emptyToNull(form.notes),
   }
+  if (form.private_key.trim()) data.private_key = form.private_key.trim()
+  if (form.host_key_fingerprint.trim()) data.host_key_fingerprint = form.host_key_fingerprint.trim()
+  return data
 }
 
 function emptyToNull(value: string) {
@@ -316,7 +377,7 @@ async function syncInventory() {
   try {
     const result = await stackpilotApi.syncVpsInventory()
     inventoryDiff.value = result.diff
-    status.value = `清单已同步：新增 ${result.created} 台，更新 ${result.updated} 台`
+    status.value = `清单已同步：新增 ${result.created} 台，更新 ${result.updated} 台，补齐 ${result.exported || 0} 台`
     await load(false)
   } catch (err) {
     error.value = formatError(err)
@@ -329,6 +390,18 @@ async function loadOperations(row: VpsServerRecord) {
   operationRows.value = await stackpilotApi.vpsOperations(row.id)
 }
 
+async function loadCredentialStatus(row: VpsServerRecord) {
+  credentialLoading.value = true
+  try {
+    credentialStatus.value = await stackpilotApi.credentialStatus(row.id)
+  } catch (err) {
+    credentialStatus.value = null
+    error.value = formatError(err)
+  } finally {
+    credentialLoading.value = false
+  }
+}
+
 async function save() {
   if (!form.name.trim() || !form.host.trim()) return
   saving.value = true
@@ -338,10 +411,10 @@ async function save() {
     let saved: VpsServerRecord
     if (editing.value) {
       saved = await stackpilotApi.updateVpsServer(editing.value.id, payload())
-      status.value = `${form.name.trim()} 已更新`
+      status.value = form.private_key.trim() ? `${form.name.trim()} 已保存，待确认主机指纹` : `${form.name.trim()} 已更新`
     } else {
       saved = await stackpilotApi.createVpsServer(payload())
-      status.value = `${form.name.trim()} 已添加`
+      status.value = form.private_key.trim() ? `${form.name.trim()} 已添加，待确认主机指纹` : `${form.name.trim()} 已添加`
     }
     showForm.value = false
     resetForm()
@@ -405,11 +478,32 @@ async function confirmDelete() {
   }
 }
 
+async function confirmSelectedHostKey() {
+  const row = selected.value
+  const fingerprint = credentialStatus.value?.host_key_fingerprint
+  if (!row || !fingerprint) return
+  credentialConfirming.value = true
+  error.value = ''
+  status.value = ''
+  try {
+    credentialStatus.value = await stackpilotApi.confirmHostKey(row.id, { fingerprint })
+    await stackpilotApi.probeCapabilities(row.id)
+    status.value = `${row.name} 主机指纹已确认`
+    await load(false)
+  } catch (err) {
+    error.value = formatError(err)
+  } finally {
+    credentialConfirming.value = false
+  }
+}
+
 watch(selected, (row) => {
+  credentialStatus.value = null
   if (row) {
     loadOperations(row).catch((err) => {
       error.value = formatError(err)
     })
+    loadCredentialStatus(row)
   } else {
     operationRows.value = []
   }
@@ -423,7 +517,7 @@ onMounted(() => {
 
 <template>
   <section class="page vps-servers-page">
-    <PageHeader title="VPS 管理" description="管理远程 VPS、Sing-Box-Plus 部署状态、证书和订阅入口健康。">
+    <PageHeader title="服务器资产" description="管理 Linux 服务器、SSH 状态、资源水位和能力域。">
       <div class="vps-header-tools">
         <div class="vps-header-filter-group">
           <div class="input-with-icon vps-header-search">
@@ -448,19 +542,19 @@ onMounted(() => {
           </RouterLink>
           <RouterLink class="btn btn-primary" to="/vps/install">
             <WandSparkles :size="17" />
-            安装维护
+            网络服务维护
           </RouterLink>
           <button class="btn btn-primary" type="button" @click="openCreate">
             <CirclePlus :size="17" />
-            添加 VPS
+            添加服务器
           </button>
         </div>
       </div>
     </PageHeader>
 
-    <div v-if="error" class="alert alert-danger">{{ error }}</div>
-    <div v-if="status" class="alert">{{ status }}</div>
-    <StateBlock v-if="loading && !rows.length" title="正在读取 VPS" description="正在加载远程服务器、部署状态和最近检查结果。" />
+    <div v-if="error && !selected" class="alert alert-danger">{{ error }}</div>
+    <div v-if="status && !selected" class="alert">{{ status }}</div>
+    <StateBlock v-if="loading && !rows.length" title="正在读取服务器" description="正在加载服务器、能力状态和最近检查结果。" />
 
     <section class="panel vps-control-summary" :class="`vps-control-summary-${controlSummary.tone}`">
       <div class="vps-control-head">
@@ -597,7 +691,10 @@ onMounted(() => {
                     <RefreshCw :size="14" />
                     {{ checkingId === row.id ? '检测中' : '检测' }}
                   </button>
-                  <button class="btn btn-small" type="button" @click="selectRow(row)">详情</button>
+                  <button class="btn btn-small" type="button" @click="selectRow(row)">
+                    <Eye :size="14" />
+                    详情
+                  </button>
                 </div>
               </td>
             </tr>
@@ -644,19 +741,22 @@ onMounted(() => {
               <RefreshCw :size="14" />
               {{ checkingId === row.id ? '检测中' : '检测' }}
             </button>
-            <button class="btn btn-small" type="button" @click="selectRow(row)">详情</button>
+            <button class="btn btn-small" type="button" @click="selectRow(row)">
+              <Eye :size="14" />
+              详情
+            </button>
           </div>
         </article>
       </div>
-      <StateBlock v-if="!loading && !filteredRows.length && !error" title="暂无 VPS" description="添加 VPS 后，可以跟踪 SSH、Sing-Box、Nginx、证书、资源和订阅入口状态。">
-        <button class="btn btn-primary" type="button" @click="openCreate">添加 VPS</button>
+      <StateBlock v-if="!loading && !filteredRows.length && !error" title="暂无服务器" description="添加服务器后，可以跟踪 SSH、资源、服务、文件和网络服务状态。">
+        <button class="btn btn-primary" type="button" @click="openCreate">添加服务器</button>
       </StateBlock>
     </section>
 
     <Teleport to="body">
       <div v-if="showForm" class="modal-mask" @click.self="showForm = false">
-        <section class="modal vps-form-modal" role="dialog" aria-modal="true" :aria-label="editing ? '编辑 VPS' : '添加 VPS'">
-          <h2>{{ editing ? '编辑 VPS' : '添加 VPS' }}</h2>
+        <section class="modal vps-form-modal" role="dialog" aria-modal="true" :aria-label="editing ? '编辑服务器' : '添加服务器'">
+          <h2>{{ editing ? '编辑服务器' : '添加服务器' }}</h2>
           <p>填写免密 SSH 连接信息和入口地址，运行状态由自动检测更新。</p>
           <div class="form-grid">
             <div class="field">
@@ -701,6 +801,15 @@ onMounted(() => {
               <label>订阅域名</label>
               <input v-model="form.subscription_domain" class="input" placeholder="sub.example.com" />
             </div>
+            <div class="field vps-form-field-wide">
+              <label>SSH 私钥</label>
+              <textarea v-model="form.private_key" class="input" rows="6" placeholder="粘贴 OpenSSH 私钥，留空则不更新" autocomplete="off" />
+            </div>
+            <div class="field vps-form-field-wide">
+              <label>主机指纹</label>
+              <input v-model="form.host_key_fingerprint" class="input" placeholder="SHA256:..." autocomplete="off" />
+              <small class="field-hint">留空时自动读取，保存后在详情中确认。</small>
+            </div>
             <div class="field">
               <label>标签</label>
               <input v-model="form.tags" class="input" placeholder="jp, prod" />
@@ -722,7 +831,7 @@ onMounted(() => {
 
     <DetailDrawer
       :open="Boolean(selected)"
-      :title="selected?.name || 'VPS 详情'"
+      :title="selected?.name || '服务器详情'"
       :description="selected ? `${selected.host}:${selected.port} · ${selected.environment}` : ''"
       size="wide"
       @close="selected = null"
@@ -734,6 +843,8 @@ onMounted(() => {
           <StatusBadge :status="subscriptionStatus(selected)" :label="subscriptionStatus(selected) === 'available' ? '订阅正常' : subscriptionStatus(selected) === 'warning' ? '订阅有风险' : subscriptionStatus(selected) === 'failed' ? '订阅失败' : '订阅未检查'" />
         </div>
       </template>
+      <div v-if="selected && error" class="alert alert-danger vps-drawer-alert">{{ error }}</div>
+      <div v-if="selected && status" class="alert vps-drawer-alert">{{ status }}</div>
       <div v-if="selected" class="drawer-section">
         <h3 class="drawer-section-title">连接与入口</h3>
         <div class="detail-grid" style="padding: 0">
@@ -741,12 +852,32 @@ onMounted(() => {
           <div><span class="meta-label">认证</span><strong>免密 SSH</strong></div>
           <div><span class="meta-label">公开入口</span><strong>{{ selected.public_endpoint || '--' }}</strong></div>
           <div><span class="meta-label">订阅域名</span><strong>{{ selected.subscription_domain || '--' }}</strong></div>
-          <div><span class="meta-label">订阅链接</span><strong>{{ selected.subscription_url_masked || selected.subscription_url || '--' }}</strong></div>
+          <div><span class="meta-label">订阅链接</span><strong class="vps-subscription-url-value">{{ selected.subscription_url_masked || selected.subscription_url || '--' }}</strong></div>
           <div><span class="meta-label">预期节点地址</span><strong>{{ selected.expected_node_host || '--' }}</strong></div>
           <div><span class="meta-label">SNI</span><strong>{{ selected.sni || '--' }}</strong></div>
           <div><span class="meta-label">Rathole</span><strong>{{ selected.rathole_endpoint || '--' }}</strong></div>
           <div><span class="meta-label">隧道</span><strong>{{ selected.tunnel_mode || '--' }}</strong></div>
         </div>
+      </div>
+      <div v-if="selected" class="drawer-section">
+        <h3 class="drawer-section-title">SSH 凭据</h3>
+        <StateBlock v-if="credentialLoading" title="正在读取凭据" description="正在同步 SSH 凭据和主机指纹状态。" />
+        <template v-else>
+          <div class="detail-grid" style="padding: 0">
+            <div><span class="meta-label">凭据状态</span><strong>{{ credentialLabel(credentialStatus?.status) }}</strong></div>
+            <div><span class="meta-label">主机指纹状态</span><strong>{{ hostKeyStatusLabel(credentialStatus?.host_key_status) }}</strong></div>
+            <div><span class="meta-label">私钥指纹</span><strong class="mono">{{ credentialStatus?.fingerprint || '--' }}</strong></div>
+            <div><span class="meta-label">主机指纹</span><strong class="mono">{{ credentialStatus?.host_key_fingerprint || '--' }}</strong></div>
+          </div>
+          <div class="vps-host-key-status-row">
+            <StatusBadge :status="credentialBadgeStatus(credentialStatus?.status)" :label="credentialLabel(credentialStatus?.status)" />
+            <StatusBadge :status="hostKeyBadgeStatus(credentialStatus?.host_key_status)" :label="hostKeyStatusLabel(credentialStatus?.host_key_status)" />
+            <button v-if="hostKeyNeedsConfirmation()" class="btn btn-small" type="button" :disabled="credentialConfirming" @click="confirmSelectedHostKey">
+              <Fingerprint :size="14" />
+              {{ credentialConfirming ? '确认中' : '确认主机指纹' }}
+            </button>
+          </div>
+        </template>
       </div>
       <div v-if="selected" class="drawer-section">
         <VpsSubscriptionHealth :server="selected" />
@@ -821,7 +952,7 @@ onMounted(() => {
 
     <ActionConfirmDialog
       :open="Boolean(deleting)"
-      title="删除 VPS"
+      title="删除服务器"
       :message="deleting ? `目标服务器：${deleting.name}` : ''"
       confirm-label="删除"
       danger

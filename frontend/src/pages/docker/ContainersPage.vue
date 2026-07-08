@@ -1,20 +1,21 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { FileText, RefreshCw, Search, Terminal } from 'lucide-vue-next'
-import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import EmptyState from '@/components/shared/EmptyState.vue'
 import ErrorState from '@/components/shared/ErrorState.vue'
 import LoadingState from '@/components/shared/LoadingState.vue'
+import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
+import { useRouteQueryState } from '@/composables/useRouteQueryState'
 import { formatBytes } from '@/components/shared/Formatters'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
+import { useTargetStore } from '@/stores/target'
 import type { DockerContainer } from '@/types'
 
+const target = useTargetStore()
 const containers = ref<DockerContainer[]>([])
-const route = useRoute()
-const router = useRouter()
 const error = ref('')
 const status = ref('')
 const loading = ref(false)
@@ -24,6 +25,10 @@ const statusFilter = ref('all')
 const composeFilter = ref('')
 const elapsedSeconds = ref(0)
 const scanTimer = ref<number | null>(null)
+
+useRouteQueryState('q', query, { defaultValue: '' })
+useRouteQueryState('status', statusFilter, { defaultValue: 'all', allowedValues: ['all', 'abnormal', 'running', 'exited', 'created'] })
+useRouteQueryState('compose', composeFilter, { defaultValue: '' })
 
 const filteredContainers = computed(() => {
   const needle = query.value.trim().toLowerCase()
@@ -100,8 +105,14 @@ async function load(clearStatus = true) {
   startScanTimer()
   error.value = ''
   if (clearStatus) status.value = ''
+  if (!target.scope) {
+    containers.value = []
+    loading.value = false
+    stopScanTimer()
+    return
+  }
   try {
-    containers.value = await stackpilotApi.containers(false)
+    containers.value = await stackpilotApi.containers(false, target.scope)
     void refreshStats()
   } catch (err) {
     error.value = formatError(err)
@@ -114,7 +125,8 @@ async function load(clearStatus = true) {
 async function refreshStats() {
   statsLoading.value = true
   try {
-    containers.value = await stackpilotApi.containers(true)
+    if (!target.scope) return
+    containers.value = await stackpilotApi.containers(true, target.scope)
   } catch (err) {
     error.value = formatError(err)
   } finally {
@@ -192,25 +204,13 @@ function resourceWidth(value?: number | null) {
   return Math.max(0, Math.min(100, value))
 }
 
-function normalizeQueryValue(value: unknown) {
-  if (Array.isArray(value)) return String(value[0] || '')
-  return typeof value === 'string' ? value : ''
-}
-
-function syncRouteFilters() {
-  composeFilter.value = normalizeQueryValue(route.query.compose)
-  const requestedStatus = normalizeQueryValue(route.query.status)
-  statusFilter.value = ['all', 'abnormal', 'running', 'exited', 'created'].includes(requestedStatus) ? requestedStatus : 'all'
-}
-
 function clearRouteFilters() {
   composeFilter.value = ''
   statusFilter.value = 'all'
-  void router.replace({ name: 'Containers' })
 }
 
-watch(() => route.query, syncRouteFilters, { immediate: true })
 onMounted(load)
+watch(() => target.scopeQuery, () => load())
 onBeforeUnmount(stopScanTimer)
 </script>
 
@@ -231,6 +231,7 @@ onBeforeUnmount(stopScanTimer)
       <button class="btn" type="button" @click="load()">重试</button>
     </ErrorState>
     <div v-if="status" class="alert">{{ status }}</div>
+    <TargetCapabilityGate capability="docker" single>
     <LoadingState
       v-if="loading && !containers.length"
       title="正在扫描容器"
@@ -356,5 +357,6 @@ onBeforeUnmount(stopScanTimer)
       <EmptyState v-if="!loading && !containers.length && !error" title="未发现容器" description="Docker 当前没有容器。镜像和网络仍可在对应页面查看。" />
       <EmptyState v-else-if="containers.length && !filteredContainers.length" title="没有匹配的容器" description="调整搜索关键词或状态筛选后再试。" />
     </section>
+    </TargetCapabilityGate>
   </section>
 </template>

@@ -79,13 +79,88 @@ export interface OperationStep {
 
 export interface OperationRecord {
   id: number
+  server_id?: number
+  source?: string
   title: string
+  task_type?: string
   status: string
   risk_level: string
+  plan?: OperationStep[]
   steps?: OperationStep[]
+  confirmations?: ChatOpsConfirmation[]
   result?: Record<string, unknown>
   created_at?: string
   updated_at?: string
+}
+
+export type TargetScopeType = 'server' | 'manual' | 'all-online' | 'group' | 'tags'
+
+export interface TargetScope {
+  type: TargetScopeType
+  server_id?: number | null
+  server_ids?: number[]
+  group_id?: number | null
+  tags?: string | null
+}
+
+export interface ServerCapability {
+  id?: number
+  server_id: number
+  key: 'ssh' | 'sudo' | 'systemd' | 'files' | 'metrics' | 'docker' | 'network_service'
+  status: string
+  version?: string | null
+  detail?: Record<string, unknown>
+  last_checked_at?: string | null
+}
+
+export interface TargetContext {
+  scope: TargetScope
+  mode: 'single' | 'multi'
+  servers: VpsServerRecord[]
+  capabilities: Record<string, ServerCapability[]>
+  required_capability?: string | null
+  missing_capabilities: VpsServerRecord[]
+  available: boolean
+}
+
+export interface CredentialStatus {
+  configured: boolean
+  status: string
+  fingerprint?: string | null
+  host_key_fingerprint?: string | null
+  host_key_status: string
+  updated_at?: string | null
+}
+
+export interface OpsBatchTarget {
+  id: number
+  batch_id: number
+  server_id: number
+  status: string
+  started_at?: string | null
+  finished_at?: string | null
+  duration_ms?: number | null
+  stdout_summary?: string | null
+  stderr_summary?: string | null
+  exit_code?: number | null
+  result: Record<string, unknown>
+}
+
+export interface OpsBatch {
+  id: number
+  title: string
+  target_scope: TargetScope
+  operation_type: string
+  status: string
+  risk_level: string
+  plan: OperationStep[]
+  confirmation: Record<string, unknown>
+  concurrency: number
+  created_by?: string | null
+  created_at: string
+  updated_at: string
+  targets: OpsBatchTarget[]
+  summary: Record<string, number>
 }
 
 export interface ChatOpsConfirmation {
@@ -107,6 +182,7 @@ export interface ChatOpsResponse {
   high_memory_containers?: DockerContainer[]
   monitoring?: Record<string, unknown>
   result?: Record<string, unknown>
+  batch?: OpsBatch
 }
 
 export interface BackupRecord {
@@ -245,6 +321,8 @@ export interface VpsServerRecord {
   os?: string | null
   arch?: string | null
   tags: string[]
+  capabilities?: ServerCapability[]
+  credential_status?: CredentialStatus
   last_checked_at?: string | null
   created_at: string
   updated_at: string
@@ -282,6 +360,12 @@ export interface VpsOperationRecord {
   result: Record<string, any>
   created_at: string
   updated_at: string
+}
+
+export interface VpsSubscriptionUrl {
+  url: string
+  masked_url: string
+  source: string
 }
 
 export interface VpsBootstrapConfig {
@@ -323,6 +407,7 @@ export interface VpsBootstrapResult {
     fingerprint: string
     public_key_path: string
   }
+  credential_status?: CredentialStatus | null
   install?: Record<string, unknown> | null
 }
 

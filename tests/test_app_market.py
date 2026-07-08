@@ -1,3 +1,4 @@
+import base64
 import json
 
 import pytest
@@ -5,7 +6,9 @@ import httpx
 from docker.errors import NotFound
 from fastapi import HTTPException
 
-from app.services import app_market
+from app.api.marketplace import serialize_operation
+from app.models import AppInstance, OpsTask
+from app.services import app_market, docker_service
 from app.services.app_market import (
     APP_TEMPLATES,
     BUILTIN_APP_SOURCE,
@@ -88,9 +91,44 @@ def test_install_enabled_must_be_explicit_true():
     assert get_template("glances")["install_enabled"] is True
 
 
+def test_marketplace_operation_serialization_includes_launchpad_fields():
+    task = OpsTask(
+        id=7,
+        server_id=1,
+        source="marketplace",
+        title="安装 Glances",
+        task_type="app_install",
+        status="running",
+        risk_level="medium",
+        plan=[{"label": "拉取镜像", "status": "pending", "detail": ""}],
+        steps=[{"label": "检查端口", "status": "done", "detail": "通过"}],
+        confirmations=[],
+        result={},
+    )
+
+    payload = serialize_operation(task)
+
+    assert payload["source"] == "marketplace"
+    assert payload["task_type"] == "app_install"
+    assert payload["plan"] == task.plan
+    assert payload["steps"] == task.steps
+
+
 def test_glances_template_starts_in_web_mode():
     template = get_template("glances")
     assert template["environment"]["GLANCES_OPT"] == "-w"
+
+
+def test_speedtest_tracker_template_generates_laravel_app_key():
+    template = get_template("speedtest-tracker")
+
+    first = app_market._template_environment(template)["APP_KEY"]
+    second = app_market._template_environment(template)["APP_KEY"]
+
+    assert first.startswith("base64:")
+    assert second.startswith("base64:")
+    assert first != second
+    assert len(base64.b64decode(first.removeprefix("base64:"), validate=True)) == 32
 
 
 def test_manifest_loader_rejects_templates_without_install_enabled(tmp_path):
@@ -152,17 +190,53 @@ async def test_disabled_template_install_and_recommendation_are_rejected_before_
     with pytest.raises(HTTPException) as recommendation_error:
         await app_market.install_recommendation(None, "disabled-example")  # type: ignore[arg-type]
     assert recommendation_error.value.status_code == 400
-    assert recommendation_error.value.detail == "该应用暂未开放安装"
+    assert recommendation_error.value.detail == "该应用当前不可安装"
 
     with pytest.raises(HTTPException) as install_error:
-        await app_market.install_app(None, app_key="disabled-example", name="", host_port=33000)  # type: ignore[arg-type]
+        await app_market.install_app(None, server_id=1, app_key="disabled-example", name="", host_port=33000)  # type: ignore[arg-type]
     assert install_error.value.status_code == 400
-    assert install_error.value.detail == "该应用暂未开放安装"
+    assert install_error.value.detail == "该应用当前不可安装"
+
+
+@pytest.mark.asyncio
+async def test_queue_app_install_creates_background_operation_without_docker(monkeypatch):
+    async def enabled_template(*_args, **_kwargs):
+        return {
+            "key": "glances",
+            "name": "Glances",
+            "category": "监控",
+            "description": "资源观察工具。",
+            "image": "nicolargo/glances:4.3.0.8-full",
+            "version": "4.3",
+            "default_port": 32108,
+            "container_port": 61208,
+            "risk_level": "medium",
+            "capabilities": ["资源监控"],
+            "volumes": [],
+            "install_enabled": True,
+        }
+
+    def fail_if_reached(*_args, **_kwargs):
+        raise AssertionError("Queueing should not touch Docker")
+
+    monkeypatch.setattr(app_market, "get_template", enabled_template)
+    monkeypatch.setattr(app_market, "get_docker_client", fail_if_reached)
+    monkeypatch.setattr(app_market, "port_is_allocated", fail_if_reached)
+
+    result = await app_market.queue_app_install(FakeSession(), server_id=1, app_key="glances", name="Glances", host_port=32108)  # type: ignore[arg-type]
+
+    task = result["task"]
+    assert task.status == "queued"
+    assert task.server_id == 1
+    assert task.task_type == "app_install"
+    assert task.result["app_key"] == "glances"
+    assert task.result["host_port"] == 32108
 
 
 class FakeSession:
     def __init__(self):
         self.added = []
+        self.deleted = []
 
     async def scalar(self, *_args, **_kwargs):
         return None
@@ -177,6 +251,9 @@ class FakeSession:
         if getattr(item, "id", None) is None:
             item.id = len(self.added)
 
+    async def delete(self, item):
+        self.deleted.append(item)
+
 
 class FakeContainer:
     name = "stackpilot-app-glances-app"
@@ -187,6 +264,9 @@ class FakeContainer:
 
     def remove(self, force=False):
         self.removed = force
+
+    def logs(self, *_args, **_kwargs):
+        return b"An application key is missing, halting init!\n"
 
 
 class FakeNetwork:
@@ -202,6 +282,9 @@ class FakeNetwork:
 class FakeContainers:
     def __init__(self):
         self.created = None
+
+    def list(self, *_args, **_kwargs):
+        return []
 
     def get(self, name):
         if self.created and name == self.created.name:
@@ -282,11 +365,48 @@ async def test_install_health_failure_removes_unregistered_container(monkeypatch
     monkeypatch.setattr(app_market.settings, "managed_apps_dir", str(tmp_path))
 
     with pytest.raises(HTTPException) as exc:
-        await app_market.install_app(FakeSession(), app_key="glances", name="Glances", host_port=32108)  # type: ignore[arg-type]
+        await app_market.install_app(FakeSession(), server_id=1, app_key="glances", name="Glances", host_port=32108)  # type: ignore[arg-type]
 
     assert exc.value.status_code == 409
     assert "已清理未完成容器" in str(exc.value.detail)
+    assert "缺少 APP_KEY" in str(exc.value.detail)
     assert fake_client.containers.created is not None
     assert fake_client.containers.created.removed is True
     assert fake_client.networks.created is not None
     assert fake_client.networks.created.removed is True
+
+
+@pytest.mark.asyncio
+async def test_uninstall_hides_removed_stackpilot_project_from_compose_catalog(monkeypatch, tmp_path):
+    data_dir = tmp_path / "data"
+    install_dir = tmp_path / "apps" / "stackpilot-app-glances"
+    install_dir.mkdir(parents=True)
+    (install_dir / "compose.yml").write_text("services:\n  app:\n    image: glances\n", encoding="utf-8")
+    fake_client = FakeDockerClient()
+    fake_client.containers.created = FakeContainer()
+    fake_client.networks.created = FakeNetwork("stackpilot-app-glances_network")
+    instance = AppInstance(
+        id=8,
+        server_id=1,
+        app_key="glances",
+        name="Glances",
+        version="4.3",
+        compose_project="stackpilot-app-glances",
+        install_path=str(install_dir),
+        status="running",
+        url="http://127.0.0.1:32108",
+        container_name="stackpilot-app-glances-app",
+        host_port=32108,
+        config={"network": "stackpilot-app-glances_network", "volumes": ["stackpilot-app-glances_data"]},
+    )
+
+    monkeypatch.setattr(app_market, "get_docker_client", lambda: fake_client)
+    monkeypatch.setattr(docker_service, "get_docker_client", lambda: fake_client)
+    monkeypatch.setattr(app_market.settings, "data_dir", str(data_dir))
+    monkeypatch.setattr(app_market.settings, "managed_apps_dir", str(tmp_path / "apps"))
+    docker_service._remember_compose_project("stackpilot-app-glances", [], {"app"})
+
+    await app_market.uninstall_instance(FakeSession(), instance, delete_data=False)  # type: ignore[arg-type]
+
+    project_names = {project["name"] for project in docker_service.list_compose_projects()}
+    assert "stackpilot-app-glances" not in project_names

@@ -11,7 +11,15 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.database import get_session
 from app.core.deps import get_current_user, require_admin
-from app.models import OpsTask, Server
+from app.models import OpsTask, Server, ServerNetworkProfile
+from app.services.capability_service import ensure_default_capabilities, probe_server_capabilities
+from app.services.credential_service import (
+    collect_server_host_key_fingerprint,
+    get_server_credential,
+    read_server_private_key,
+    save_server_private_key,
+)
+from app.services.runner_service import is_local_server
 from app.services.vps_service import (
     apply_probe_result,
     bootstrap_vps_server,
@@ -20,10 +28,13 @@ from app.services.vps_service import (
     detect_server_state,
     prepare_vps_operation,
     read_sing_box_inventory,
+    inventory_managed_servers,
+    resolve_vps_subscription_url,
     scrub_server_secrets,
     serialize_server,
     sync_sing_box_inventory,
     VpsBootstrapError,
+    VpsSubscriptionUrlError,
 )
 
 router = APIRouter(prefix="/vps", tags=["vps"], dependencies=[Depends(get_current_user)])
@@ -35,6 +46,9 @@ class VpsServerRequest(BaseModel):
     port: int = Field(default=22, ge=1, le=65535)
     auth_type: str = Field(default="ssh-key", max_length=40)
     ssh_user: str = Field(default="root", min_length=1, max_length=80)
+    private_key: str | None = Field(default=None, min_length=16, max_length=20000)
+    host_key_fingerprint: str | None = Field(default=None, max_length=160)
+    trust_host_key: bool = False
     provider: str | None = Field(default=None, max_length=80)
     region: str | None = Field(default=None, max_length=120)
     environment: str = Field(default="prod", max_length=40)
@@ -71,6 +85,9 @@ class VpsServerUpdateRequest(BaseModel):
     port: int | None = Field(default=None, ge=1, le=65535)
     auth_type: str | None = Field(default=None, max_length=40)
     ssh_user: str | None = Field(default=None, min_length=1, max_length=80)
+    private_key: str | None = Field(default=None, min_length=16, max_length=20000)
+    host_key_fingerprint: str | None = Field(default=None, max_length=160)
+    trust_host_key: bool | None = None
     provider: str | None = Field(default=None, max_length=80)
     region: str | None = Field(default=None, max_length=120)
     environment: str | None = Field(default=None, max_length=40)
@@ -135,10 +152,20 @@ class VpsBootstrapRequest(BaseModel):
 @router.get("/servers")
 async def servers(session: AsyncSession = Depends(get_session)):
     rows = (await session.execute(select(Server).order_by(desc(Server.updated_at), desc(Server.id)))).scalars().all()
+    rows = inventory_managed_servers(rows)
     for row in rows:
         scrub_server_secrets(row)
         session.add(row)
     return [serialize_server(row) for row in rows]
+
+
+@router.get("/servers/{server_id}/subscription-url", dependencies=[Depends(require_admin)])
+async def server_subscription_url(server_id: int, session: AsyncSession = Depends(get_session)):
+    server = await _get_server(session, server_id)
+    try:
+        return await run_in_threadpool(resolve_vps_subscription_url, await _server_execution_snapshot(session, server))
+    except VpsSubscriptionUrlError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
 
 @router.post("/bootstrap", dependencies=[Depends(require_admin)])
@@ -151,12 +178,28 @@ async def bootstrap_vps(payload: VpsBootstrapRequest, session: AsyncSession = De
 
 @router.post("/servers", dependencies=[Depends(require_admin)])
 async def create_server(payload: VpsServerRequest, session: AsyncSession = Depends(get_session)):
-    data = _clean_server_payload(payload.model_dump())
+    raw = payload.model_dump()
+    private_key = raw.pop("private_key", None)
+    host_key_fingerprint = raw.pop("host_key_fingerprint", None)
+    trust_host_key = bool(raw.pop("trust_host_key", False))
+    data = _clean_server_payload(raw)
     data["tags"] = _clean_tags(data["tags"])
     server = Server(**data)
     scrub_server_secrets(server)
     session.add(server)
     await session.flush()
+    if private_key:
+        host_key_fingerprint = host_key_fingerprint or await run_in_threadpool(collect_server_host_key_fingerprint, server)
+        await save_server_private_key(
+            session,
+            server,
+            username=server.ssh_user,
+            private_key=private_key,
+            host_key_fingerprint=host_key_fingerprint,
+            trust_host_key=trust_host_key,
+        )
+    await ensure_default_capabilities(session, server)
+    await _sync_network_profile(session, server)
     await session.refresh(server)
     return serialize_server(server)
 
@@ -164,7 +207,11 @@ async def create_server(payload: VpsServerRequest, session: AsyncSession = Depen
 @router.patch("/servers/{server_id}", dependencies=[Depends(require_admin)])
 async def update_server(server_id: int, payload: VpsServerUpdateRequest, session: AsyncSession = Depends(get_session)):
     server = await _get_server(session, server_id)
-    data = _clean_server_payload(payload.model_dump(exclude_unset=True), partial=True)
+    raw = payload.model_dump(exclude_unset=True)
+    private_key = raw.pop("private_key", None)
+    host_key_fingerprint = raw.pop("host_key_fingerprint", None)
+    trust_host_key = bool(raw.pop("trust_host_key", False))
+    data = _clean_server_payload(raw, partial=True)
     if "tags" in data and data["tags"] is not None:
         data["tags"] = _clean_tags(data["tags"])
     for key, value in data.items():
@@ -172,6 +219,18 @@ async def update_server(server_id: int, payload: VpsServerUpdateRequest, session
     scrub_server_secrets(server)
     session.add(server)
     await session.flush()
+    if private_key:
+        host_key_fingerprint = host_key_fingerprint or await run_in_threadpool(collect_server_host_key_fingerprint, server)
+        await save_server_private_key(
+            session,
+            server,
+            username=server.ssh_user,
+            private_key=private_key,
+            host_key_fingerprint=host_key_fingerprint,
+            trust_host_key=trust_host_key,
+        )
+    await ensure_default_capabilities(session, server)
+    await _sync_network_profile(session, server)
     await session.refresh(server)
     return serialize_server(server)
 
@@ -187,10 +246,15 @@ async def delete_server(server_id: int, session: AsyncSession = Depends(get_sess
 @router.post("/servers/{server_id}/check")
 async def check_server(server_id: int, session: AsyncSession = Depends(get_session)):
     server = await _get_server(session, server_id)
-    result = await run_in_threadpool(detect_server_state, _server_runtime_snapshot(server))
+    result = await run_in_threadpool(detect_server_state, await _server_execution_snapshot(session, server))
     apply_probe_result(server, result)
     session.add(server)
     await session.flush()
+    if result.get("status") == "available":
+        await probe_server_capabilities(session, server)
+    else:
+        await ensure_default_capabilities(session, server)
+    await _sync_network_profile(session, server)
     await session.refresh(server)
     return {"server": serialize_server(server), "check": result}
 
@@ -201,7 +265,7 @@ async def inventory_diff(path: str | None = Query(default=None, max_length=1000)
         inventory = await run_in_threadpool(read_sing_box_inventory, path)
     except (FileNotFoundError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    rows = (await session.execute(select(Server).order_by(Server.name))).scalars().all()
+    rows = inventory_managed_servers((await session.execute(select(Server).order_by(Server.name))).scalars().all())
     return build_inventory_diff(rows, inventory)
 
 
@@ -230,11 +294,18 @@ async def server_operations(server_id: int, session: AsyncSession = Depends(get_
 @router.post("/servers/{server_id}/operations", dependencies=[Depends(require_admin)])
 async def create_server_operation(server_id: int, payload: VpsOperationRequest, session: AsyncSession = Depends(get_session)):
     server = await _get_server(session, server_id)
+    operation_type = payload.operation_type.strip()
+    if payload.config and operation_type in {"install", "reconfigure", "update-sni"}:
+        _apply_install_config(server, payload.config)
+        scrub_server_secrets(server)
+        session.add(server)
+        await session.flush()
+        await session.refresh(server)
     try:
         prepared = await run_in_threadpool(
             prepare_vps_operation,
-            _server_runtime_snapshot(server),
-            payload.operation_type,
+            await _server_execution_snapshot(session, server),
+            operation_type,
             confirm=payload.confirm,
             config=payload.config,
         )
@@ -244,6 +315,11 @@ async def create_server_operation(server_id: int, payload: VpsOperationRequest, 
     if isinstance(probe_result, dict):
         apply_probe_result(server, probe_result)
         session.add(server)
+        await session.flush()
+        if probe_result.get("status") == "available":
+            await probe_server_capabilities(session, server)
+        else:
+            await ensure_default_capabilities(session, server)
     task = OpsTask(
         server_id=server.id,
         source="vps",
@@ -266,19 +342,7 @@ async def create_server_operation(server_id: int, payload: VpsOperationRequest, 
 @router.post("/install-plan", dependencies=[Depends(require_admin)])
 async def install_plan(payload: VpsInstallPlanRequest, session: AsyncSession = Depends(get_session)):
     server = await _get_server(session, payload.server_id)
-    config = _clean_install_config(payload.config)
-    existing_detected = (server.install_config or {}).get("detected")
-    if existing_detected and "detected" not in config:
-        config["detected"] = existing_detected
-    server.install_config = config
-    if config.get("subscription_domain"):
-        server.subscription_domain = str(config["subscription_domain"])
-    if config.get("subscription_scheme"):
-        server.subscription_scheme = str(config["subscription_scheme"])
-    if config.get("expected_node_host"):
-        server.expected_node_host = str(config["expected_node_host"])
-    if config.get("sni"):
-        server.sni = str(config["sni"])
+    config = _apply_install_config(server, payload.config)
     scrub_server_secrets(server)
     plan = build_install_plan(server, config)
     session.add(server)
@@ -349,6 +413,23 @@ def _clean_install_config(config: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def _apply_install_config(server: Server, raw_config: dict[str, Any]) -> dict[str, Any]:
+    config = _clean_install_config(raw_config)
+    existing_detected = (server.install_config or {}).get("detected")
+    if existing_detected and "detected" not in config:
+        config["detected"] = existing_detected
+    server.install_config = config
+    if config.get("subscription_domain"):
+        server.subscription_domain = str(config["subscription_domain"])
+    if config.get("subscription_scheme"):
+        server.subscription_scheme = str(config["subscription_scheme"])
+    if config.get("expected_node_host"):
+        server.expected_node_host = str(config["expected_node_host"])
+    if config.get("sni"):
+        server.sni = str(config["sni"])
+    return config
+
+
 def serialize_operation(task: OpsTask) -> dict[str, Any]:
     return {
         "id": task.id,
@@ -408,3 +489,44 @@ def _server_runtime_snapshot(server: Server) -> SimpleNamespace:
         created_at=server.created_at,
         updated_at=server.updated_at,
     )
+
+
+async def _server_execution_snapshot(session: AsyncSession, server: Server) -> SimpleNamespace:
+    snapshot = _server_runtime_snapshot(server)
+    if is_local_server(server):
+        return snapshot
+    credential = await get_server_credential(session, server.id, required=False)
+    if credential is None:
+        snapshot.credential_status = "missing"
+        snapshot.credential_host_key_status = "unknown"
+        return snapshot
+    snapshot.credential_status = credential.status
+    snapshot.credential_username = credential.username
+    snapshot.credential_host_key_fingerprint = credential.host_key_fingerprint
+    snapshot.credential_host_key_status = credential.host_key_status
+    if credential.status == "available" and credential.host_key_status == "trusted":
+        snapshot.execution_private_key = await read_server_private_key(session, server.id)
+    return snapshot
+
+
+async def _sync_network_profile(session: AsyncSession, server: Server) -> ServerNetworkProfile:
+    profile = await session.scalar(select(ServerNetworkProfile).where(ServerNetworkProfile.server_id == server.id))
+    if profile is None:
+        profile = ServerNetworkProfile(server_id=server.id)
+    profile.sing_box_status = server.sing_box_status
+    profile.sing_box_version = server.sing_box_version
+    profile.nginx_status = server.nginx_status
+    profile.nginx_version = server.nginx_version
+    profile.certificate_days = server.certificate_days
+    profile.public_endpoint = server.public_endpoint
+    profile.subscription_url = server.subscription_url
+    profile.subscription_domain = server.subscription_domain
+    profile.subscription_scheme = server.subscription_scheme
+    profile.expected_node_host = server.expected_node_host
+    profile.sni = server.sni
+    profile.rathole_endpoint = server.rathole_endpoint
+    profile.tunnel_mode = server.tunnel_mode
+    profile.detected_config = dict((server.install_config or {}).get("detected") or {})
+    session.add(profile)
+    await session.flush()
+    return profile

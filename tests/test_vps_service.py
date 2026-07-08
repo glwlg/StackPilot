@@ -11,6 +11,7 @@ from app.services.vps_service import (
     apply_probe_result,
     build_sing_box_plus_install_env,
     build_sing_box_plus_noninteractive_script,
+    build_sing_box_plus_rotate_ports_script,
     build_install_plan,
     build_inventory_diff,
     resolve_sing_box_plus_script_path,
@@ -18,8 +19,10 @@ from app.services.vps_service import (
     mask_subscription_url,
     prepare_vps_operation,
     read_sing_box_inventory,
+    resolve_vps_subscription_url,
     scrub_known_secrets,
     serialize_server,
+    VpsSubscriptionUrlError,
     verify_public_subscription,
 )
 
@@ -209,6 +212,62 @@ def test_mask_subscription_url_redacts_path_and_query_token():
     assert "abc123" not in masked
 
 
+def test_resolve_subscription_url_uses_remote_env_and_returns_masked_pair(monkeypatch):
+    monkeypatch.setattr(
+        vps_service,
+        "_read_remote_subscription_env",
+        lambda server: {
+            "domain": "sub.example.com",
+            "scheme": "https",
+            "token": "secret-token-value",
+            "source": "remote:/opt/sing-box/subserver.env",
+        },
+    )
+
+    result = resolve_vps_subscription_url(_server(subscription_url=None))
+
+    assert result == {
+        "url": "https://sub.example.com/sub/secret-token-value",
+        "masked_url": "https://sub.example.com/sub/<redacted>",
+        "source": "remote:/opt/sing-box/subserver.env",
+    }
+
+
+def test_resolve_subscription_url_rejects_masked_only_values(monkeypatch):
+    monkeypatch.setattr(vps_service, "_read_remote_subscription_env", lambda server: {"domain": "sub.example.com", "token": ""})
+
+    with pytest.raises(VpsSubscriptionUrlError, match="未取得完整订阅 token"):
+        resolve_vps_subscription_url(
+            _server(
+                subscription_url=None,
+                install_config={"detected": {"subscription_url_masked": "https://sub.example.com/sub/<redacted>"}},
+            )
+        )
+
+
+def test_serialize_server_omits_detected_subscription_secrets():
+    payload = serialize_server(
+        _server(
+            subscription_url="https://sub.example.com/sub/server-secret-token",
+            install_config={
+                "detected": {
+                    "subscription_url_private": "https://sub.example.com/sub/private-secret-token",
+                    "subscription_url": "https://sub.example.com/sub/detected-secret-token",
+                    "subscription_token_private": "token-secret-value",
+                    "subscription_url_masked": "https://sub.example.com/sub/<redacted>",
+                }
+            },
+        )
+    )
+    serialized = json.dumps(payload, ensure_ascii=False, default=str)
+
+    assert payload["subscription_url"] == "https://sub.example.com/sub/<redacted>"
+    assert "server-secret-token" not in serialized
+    assert "private-secret-token" not in serialized
+    assert "detected-secret-token" not in serialized
+    assert "token-secret-value" not in serialized
+
+
 def test_verify_public_subscription_decodes_base64_and_checks_expected_refs():
     body = base64.b64encode("vless://91.213.174.232:443#hk\nhysteria2://91.213.174.232:8443#hy2".encode()).decode()
 
@@ -286,6 +345,99 @@ def test_read_inventory_and_diff_omit_subscription_secret(tmp_path):
     assert any(item["field"] == "subscription_host" for item in diff["rows"][0]["diffs"])
 
 
+def test_append_missing_stackpilot_server_to_inventory_document():
+    raw = {
+        "defaults": {"sshUser": "root"},
+        "servers": [
+            {
+                "name": "hk",
+                "ip": "91.213.174.232",
+                "region": "Hong Kong",
+                "expectedNodeHost": "91.213.174.232",
+            }
+        ],
+    }
+    inventory = {
+        "defaults": {"ssh_user": "root"},
+        "servers": [
+            {
+                "name": "hk",
+                "host": "91.213.174.232",
+                "ssh_user": "root",
+                "ssh_port": 22,
+                "region": "Hong Kong",
+                "expected_node_host": "91.213.174.232",
+                "subscription_scheme": "",
+                "subscription_host": "",
+                "notes": "",
+                "blocked_domains": [],
+                "has_subscription_url": False,
+            }
+        ],
+    }
+
+    exported = vps_service._append_stackpilot_servers_to_inventory(
+        raw,
+        [_server(name="美国VPS", host="155.254.127.85", region="美国", subscription_domain="us.651971564.xyz", subscription_scheme="https", expected_node_host="us.651971564.xyz")],
+        inventory,
+        selected_names=set(),
+    )
+
+    assert exported == 1
+    assert raw["servers"][1] == {
+        "name": "美国VPS",
+        "ip": "155.254.127.85",
+        "region": "美国",
+        "expectedNodeHost": "us.651971564.xyz",
+        "subscriptionScheme": "https",
+        "subscriptionHost": "us.651971564.xyz",
+        "notes": "prod node",
+    }
+
+
+def test_inventory_diff_ignores_deployment_host():
+    inventory = {"path": "servers.local.json", "defaults": {"ssh_user": "root"}, "servers": []}
+    deployment_host = _server(
+        id=99,
+        name="StackPilot 部署机",
+        host="192.168.1.100",
+        auth_type="local-docker-socket",
+        sing_box_status="unknown",
+        nginx_status="unknown",
+        tags=["部署机"],
+    )
+
+    diff = build_inventory_diff([deployment_host], inventory)
+
+    assert diff["summary"]["stackpilot_total"] == 0
+    assert diff["summary"]["missing_in_inventory"] == 0
+    assert diff["rows"] == []
+
+
+def test_append_missing_stackpilot_server_skips_deployment_host():
+    raw = {"defaults": {"sshUser": "root"}, "servers": []}
+    inventory = {"defaults": {"ssh_user": "root"}, "servers": []}
+    deployment_host = _server(
+        id=99,
+        name="StackPilot 部署机",
+        host="192.168.1.100",
+        auth_type="local-docker-socket",
+        sing_box_status="unknown",
+        nginx_status="unknown",
+        tags=["部署机"],
+    )
+
+    exported = vps_service._append_stackpilot_servers_to_inventory(
+        raw,
+        [deployment_host],
+        inventory,
+        selected_names=set(),
+    )
+
+    assert exported == 0
+    assert raw["servers"] == []
+
+
 def test_prepare_high_risk_operation_requires_confirmation():
     operation = prepare_vps_operation(_server(), "install", confirm=False)
 
@@ -293,6 +445,114 @@ def test_prepare_high_risk_operation_requires_confirmation():
     assert operation["risk_level"] == "high"
     assert operation["confirmations"]
     assert operation["steps"] == []
+
+
+def test_rotate_ports_requires_confirmation_before_remote_execution(monkeypatch):
+    called = False
+
+    def fake_rotate(server):
+        nonlocal called
+        called = True
+        return {"status": "success", "steps": [], "probe_result": {}}
+
+    monkeypatch.setattr(vps_service, "run_sing_box_plus_rotate_ports", fake_rotate)
+
+    operation = prepare_vps_operation(_server(), "rotate-ports", confirm=False)
+
+    assert operation["status"] == "waiting_confirmation"
+    assert operation["confirmations"]
+    assert operation["steps"] == []
+    assert called is False
+
+
+def test_rotate_ports_confirmed_executes_remote_and_returns_probe(monkeypatch, tmp_path):
+    script = tmp_path / "sing-box-plus.sh"
+    script.write_text(
+        """#!/usr/bin/env bash
+ensure_installed_or_hint(){ return 0; }
+rotate_ports(){ echo rotated; }
+# ===== 入口 =====
+menu
+""",
+        encoding="utf-8",
+    )
+    remote_scripts: list[str] = []
+
+    def fake_run_remote(server, remote_script, timeout):
+        remote_scripts.append(remote_script)
+        if "stackpilot-backups" in remote_script:
+            return {"returncode": 0, "stdout": "backup_path=/root/stackpilot-backups/config.tar.gz\n", "stderr": ""}
+        return {"returncode": 0, "stdout": "rotated\n", "stderr": ""}
+
+    monkeypatch.setattr(vps_service, "resolve_sing_box_plus_script_path", lambda: script)
+    monkeypatch.setattr(vps_service, "_run_remote_shell", fake_run_remote)
+    monkeypatch.setattr(
+        vps_service,
+        "detect_server_state",
+        lambda server: {
+            "status": "available",
+            "latency_ms": 31,
+            "summary": "ok",
+            "checked_at": datetime(2026, 7, 5, 8, 0, 0),
+            "detected": {
+                "subscription_status": "available",
+                "subscription_total": "2",
+                "public_subscription": {
+                    "status": "available",
+                    "http_status": 200,
+                    "node_count": 2,
+                    "expected_refs": 2,
+                    "blocked_refs": [],
+                    "url": "https://sub.example.com/sub/<redacted>",
+                },
+            },
+        },
+    )
+
+    operation = prepare_vps_operation(_server(), "rotate-ports", confirm=True)
+
+    assert operation["status"] == "success"
+    assert len(remote_scripts) == 2
+    assert "stackpilot-sing-box-plus" in remote_scripts[1]
+    assert operation["result"]["backup_path"] == "/root/stackpilot-backups/config.tar.gz"
+    assert operation["result"]["probe_result"]["detected"]["subscription_total"] == "2"
+
+
+def test_rotate_ports_failed_output_is_redacted(monkeypatch, tmp_path):
+    script = tmp_path / "sing-box-plus.sh"
+    script.write_text(
+        """#!/usr/bin/env bash
+ensure_installed_or_hint(){ return 0; }
+rotate_ports(){ echo rotated; }
+# ===== 入口 =====
+menu
+""",
+        encoding="utf-8",
+    )
+    calls = 0
+
+    def fake_run_remote(server, remote_script, timeout):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {"returncode": 0, "stdout": "backup_path=/root/stackpilot-backups/config.tar.gz\n", "stderr": ""}
+        return {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "failed vless://uuid-secret@example.com:443?token=abc /sub/secret-token",
+        }
+
+    monkeypatch.setattr(vps_service, "resolve_sing_box_plus_script_path", lambda: script)
+    monkeypatch.setattr(vps_service, "_run_remote_shell", fake_run_remote)
+
+    operation = prepare_vps_operation(_server(), "rotate-ports", confirm=True)
+    serialized = json.dumps(operation, ensure_ascii=False, default=str)
+
+    assert operation["status"] == "failed"
+    assert "<node-uri-redacted>" in serialized
+    assert "vless://" not in serialized
+    assert "uuid-secret" not in serialized
+    assert "secret-token" not in serialized
 
 
 def test_prepare_health_operation_executes_probe(monkeypatch):
@@ -323,6 +583,47 @@ def test_prepare_health_operation_executes_probe(monkeypatch):
     assert operation["status"] == "success"
     assert operation["steps"][0]["status"] == "done"
     assert operation["result"]["probe_result"]["detected"]["public_subscription"]["node_count"] == 2
+
+
+def test_confirmed_install_operation_executes_with_current_region_label(monkeypatch):
+    calls = []
+
+    def fake_install(server, config):
+        calls.append((server, config))
+        return {
+            "status": "success",
+            "steps": [
+                {"label": "安装脚本", "status": "done", "detail": "ok"},
+                {"label": "安装验证", "status": "done", "detail": "ok"},
+            ],
+            "probe_result": {
+                "status": "available",
+                "summary": "ok",
+                "detected": {
+                    "subscription_status": "available",
+                    "public_subscription": {"status": "available", "node_count": 6},
+                },
+            },
+        }
+
+    monkeypatch.setattr(vps_service, "run_sing_box_plus_install", fake_install)
+
+    operation = prepare_vps_operation(
+        _server(install_config={"region_label": "old"}),
+        "install",
+        confirm=True,
+        config={
+            "node_name": "us-001",
+            "region_label": "us美国",
+            "protocols": ["VLESS", "AnyTLS"],
+            "web_entry": "built-in",
+            "subscription_domain": "us.651971564.xyz",
+        },
+    )
+
+    assert operation["status"] == "success"
+    assert calls[0][1]["region_label"] == "us美国"
+    assert operation["result"]["probe_result"]["detected"]["public_subscription"]["node_count"] == 6
 
 
 def test_install_plan_flags_unchecked_ssh_and_udp_protocol():
@@ -389,6 +690,189 @@ def test_bootstrap_payload_and_secret_scrub_do_not_leak_one_time_password():
     assert "password" not in normalized
     assert "password" not in normalized["config"]
     assert password not in serialized
+
+
+def test_bootstrap_scrub_preserves_safe_credential_status():
+    response = {
+        "credential_status": {
+            "configured": True,
+            "status": "pending_host_key",
+            "fingerprint": "SHA256:key",
+            "host_key_fingerprint": "SHA256:host",
+            "host_key_status": "pending_trust",
+        },
+        "credential": "secret",
+        "private_key": "secret",
+    }
+
+    cleaned = scrub_known_secrets(response, ["secret"])
+
+    assert cleaned["credential_status"]["host_key_fingerprint"] == "SHA256:host"
+    assert cleaned["credential_status"]["host_key_status"] == "pending_trust"
+    assert "credential" not in cleaned
+    assert "private_key" not in cleaned
+
+
+def test_bootstrap_expected_node_host_defaults_to_subscription_domain_for_web_entry():
+    payload = normalize_bootstrap_payload(
+        {
+            "name": "us",
+            "host": "155.254.127.85",
+            "port": 22,
+            "ssh_user": "root",
+            "password": "FixedRootPass!123",
+            "config": {
+                "web_entry": "built-in",
+                "subscription_domain": "us.example.com",
+                "subscription_scheme": "https",
+            },
+            "run_install": True,
+            "confirm_install": True,
+        }
+    )
+    server = _server(expected_node_host="155.254.127.85")
+
+    vps_service._apply_bootstrap_server_metadata(server, payload)
+
+    assert server.expected_node_host == "us.example.com"
+    assert server.install_config["expected_node_host"] == "us.example.com"
+    assert vps_service._runtime_payload(payload)["expected_node_host"] == "us.example.com"
+
+
+def test_generate_bootstrap_keypair_keeps_private_key_in_memory(tmp_path, monkeypatch):
+    monkeypatch.setattr(vps_service.settings, "data_dir", str(tmp_path))
+
+    key = vps_service.generate_bootstrap_keypair()
+
+    assert "PRIVATE KEY" in key["private_key"]
+    assert key["public_key"].startswith("ssh-rsa ")
+    assert key["public_key_path"] == ""
+    assert not list(tmp_path.rglob("*"))
+
+
+def test_detect_remote_server_state_requires_saved_credential_before_ssh(monkeypatch):
+    def fail_if_shell_runs(*_args, **_kwargs):
+        raise AssertionError("remote network service check must not use legacy ssh")
+
+    monkeypatch.setattr(vps_service.subprocess, "run", fail_if_shell_runs)
+
+    result = vps_service.detect_server_state(_server(host="10.0.0.8", auth_type="ssh-key"))
+
+    assert result["status"] == "unavailable"
+    assert "保存 SSH 私钥" in result["summary"]
+
+
+def test_detect_remote_server_state_uses_saved_ssh_credential(monkeypatch):
+    def fail_if_shell_runs(*_args, **_kwargs):
+        raise AssertionError("remote network service check must not use legacy ssh")
+
+    calls: list[dict[str, object]] = []
+
+    def fake_run_ssh(server, script, *, timeout, action):
+        calls.append({"server": server, "script": script, "timeout": timeout, "action": action})
+        return {
+            "returncode": 0,
+            "stdout": "\n".join(
+                [
+                    "os=Ubuntu 24.04",
+                    "arch=x86_64",
+                    "load_15m=0.08",
+                    "memory_percent=31",
+                    "disk_percent=42",
+                    "sing_box_status=running",
+                    "nginx_status=running",
+                    "subscription_status=available",
+                ]
+            ),
+            "stderr": "",
+        }
+
+    monkeypatch.setattr(vps_service.subprocess, "run", fail_if_shell_runs)
+    monkeypatch.setattr(vps_service, "_run_ssh_script", fake_run_ssh)
+    server = _server(
+        host="10.0.0.8",
+        auth_type="ssh-key",
+        credential_status="available",
+        credential_host_key_status="trusted",
+        credential_host_key_fingerprint="SHA256:host",
+        execution_private_key="-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----",
+    )
+
+    result = vps_service.detect_server_state(server)
+
+    assert result["status"] == "available"
+    assert result["detected"]["os"] == "Ubuntu 24.04"
+    assert result["detected"]["nginx_status"] == "running"
+    assert calls[0]["action"] == "网络服务状态检查"
+
+
+def test_remote_network_service_shell_requires_saved_credential_before_ssh(monkeypatch):
+    def fail_if_shell_runs(*_args, **_kwargs):
+        raise AssertionError("remote network service maintenance must not use legacy ssh")
+
+    monkeypatch.setattr(vps_service.subprocess, "run", fail_if_shell_runs)
+
+    result = vps_service._run_remote_shell(_server(host="10.0.0.9", auth_type="ssh-key"), "echo ok", timeout=1)
+
+    assert result["returncode"] == 1
+    assert "保存 SSH 私钥" in result["stderr"]
+
+
+def test_remote_network_service_shell_uses_saved_ssh_credential(monkeypatch):
+    def fail_if_shell_runs(*_args, **_kwargs):
+        raise AssertionError("remote network service maintenance must not use legacy ssh")
+
+    calls: list[dict[str, object]] = []
+
+    def fake_run_ssh(server, script, *, timeout, action):
+        calls.append({"server": server, "script": script, "timeout": timeout, "action": action})
+        return {"returncode": 0, "stdout": "ok /sub/secret-token", "stderr": ""}
+
+    monkeypatch.setattr(vps_service.subprocess, "run", fail_if_shell_runs)
+    monkeypatch.setattr(vps_service, "_run_ssh_script", fake_run_ssh)
+    server = _server(
+        host="10.0.0.9",
+        auth_type="ssh-key",
+        credential_status="available",
+        credential_host_key_status="trusted",
+        credential_host_key_fingerprint="SHA256:host",
+        execution_private_key="-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----",
+    )
+
+    result = vps_service._run_remote_shell(server, "echo ok", timeout=3)
+
+    assert result["returncode"] == 0
+    assert result["stdout"] == "ok /sub/<redacted>"
+    assert calls[0]["action"] == "网络服务维护"
+
+
+def test_remote_network_service_shell_reports_auth_failure_in_product_copy(monkeypatch):
+    class FakeClient:
+        def set_missing_host_key_policy(self, _policy):
+            return None
+
+        def connect(self, **_kwargs):
+            raise vps_service.paramiko.AuthenticationException("Authentication failed.")
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(vps_service.paramiko, "SSHClient", FakeClient)
+    monkeypatch.setattr(vps_service, "_load_ssh_private_key", lambda _key: object())
+    server = _server(
+        host="10.0.0.9",
+        auth_type="ssh-key",
+        credential_status="available",
+        credential_host_key_status="trusted",
+        credential_host_key_fingerprint="SHA256:host",
+        execution_private_key="-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----",
+    )
+
+    result = vps_service._run_remote_shell(server, "echo ok", timeout=3)
+
+    assert result["returncode"] == 1
+    assert "SSH 认证失败" in result["stderr"]
+    assert "authorized_keys" in result["stderr"]
 
 
 def test_sing_box_plus_install_env_maps_protocols_and_defaults():
@@ -501,6 +985,21 @@ menu
     assert "# ===== 入口 =====" not in script
     assert script.rstrip().endswith("deploy_native")
     assert script.index("export ENABLE_VLESS_REALITY=false") < script.index("export ENABLE_VLESS_REALITY=true")
+
+
+def test_sing_box_plus_rotate_ports_script_calls_rotate_ports():
+    source = """#!/usr/bin/env bash
+ensure_installed_or_hint(){ :; }
+rotate_ports(){ echo rotated; }
+# ===== 入口 =====
+menu
+"""
+
+    script = build_sing_box_plus_rotate_ports_script(source)
+
+    assert "# ===== 入口 =====" not in script
+    assert "rotate_ports" in script
+    assert "menu" not in script.split("# ===== StackPilot 非交互入口 =====", 1)[1]
 
 
 def test_resolve_sing_box_plus_script_path_uses_configured_path(tmp_path):

@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Cpu, HardDrive, MemoryStick, Network, RefreshCw, Server } from 'lucide-vue-next'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import MetricCard from '@/components/shared/MetricCard.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
 import ResourceBar from '@/components/shared/ResourceBar.vue'
+import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
 import { formatBytes, formatDate } from '@/components/shared/Formatters'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
+import { useTargetStore } from '@/stores/target'
 
+const target = useTargetStore()
 const data = ref<any>(null)
 const error = ref('')
 const loading = ref(false)
@@ -50,8 +53,13 @@ const healthText = computed(() => {
 async function load() {
   loading.value = true
   error.value = ''
+  if (!target.scope) {
+    data.value = null
+    loading.value = false
+    return
+  }
   try {
-    data.value = await stackpilotApi.monitoring(false)
+    data.value = await stackpilotApi.monitoring(false, target.scope)
     lastLoadedAt.value = Date.now()
     void refreshContainerStats()
   } catch (err) {
@@ -64,7 +72,8 @@ async function load() {
 async function refreshContainerStats() {
   statsLoading.value = true
   try {
-    data.value = await stackpilotApi.monitoring(true)
+    if (!target.scope) return
+    data.value = await stackpilotApi.monitoring(true, target.scope)
     lastLoadedAt.value = Date.now()
   } catch (err) {
     error.value = formatError(err)
@@ -74,6 +83,7 @@ async function refreshContainerStats() {
 }
 
 onMounted(load)
+watch(() => target.scopeQuery, load)
 </script>
 
 <template>
@@ -84,6 +94,7 @@ onMounted(load)
       <button class="btn" :disabled="loading" @click="load"><RefreshCw :size="17" />刷新</button>
     </PageHeader>
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
+    <TargetCapabilityGate capability="metrics">
     <StateBlock v-if="loading && !data" title="正在采集服务器状态" description="正在读取系统资源、Docker 容器和当前告警。" />
     <StateBlock v-if="!loading && !data && !error" title="暂无监控数据" description="当前没有可展示的资源采集结果。">
       <button class="btn" @click="load"><RefreshCw :size="17" />刷新</button>
@@ -205,5 +216,6 @@ onMounted(load)
         <StateBlock v-if="!data.top_containers.length" title="暂无容器资源数据" description="当前没有可排序的容器资源采集结果。" />
       </section>
     </div>
+    </TargetCapabilityGate>
   </section>
 </template>

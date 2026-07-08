@@ -1,19 +1,34 @@
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from starlette.concurrency import run_in_threadpool
 
 from app.core.database import get_session
 from app.core.deps import get_current_user, require_admin
 from app.models import AppInstance, AppTemplateRecord, OpsTask
-from app.services.app_market import get_template, inspect_instance, install_app, install_recommendation, list_templates, uninstall_instance, update_instance
+from app.services.runner_service import is_local_server
+from app.services.target_service import TargetScope, capabilities_for_servers, capability_status, resolve_target_scope
+from app.services.app_market import (
+    get_template,
+    inspect_instance,
+    install_recommendation,
+    list_templates,
+    queue_app_install,
+    run_app_install_task,
+    uninstall_instance,
+    update_instance,
+)
 from app.services.backup_service import create_app_backup
 
 router = APIRouter(prefix="/marketplace", tags=["marketplace"], dependencies=[Depends(get_current_user)])
 
+MARKETPLACE_OPERATION_TYPES = ("app_install", "app_update", "app_uninstall")
+APP_INSTALL_TARGET_UNAVAILABLE = "当前目标不支持应用安装，请切换具备 Docker 能力的服务器或重新探测能力。"
+
 
 class InstallAppRequest(BaseModel):
+    target_scope: TargetScope
     app_key: str = Field(..., min_length=1, max_length=80)
     name: str = Field(default="", max_length=160)
     host_port: int = Field(..., ge=1024, le=65535)
@@ -50,8 +65,41 @@ async def app_detail(app_key: str, session: AsyncSession = Depends(get_session))
 
 
 @router.get("/apps/{app_key}/recommendation")
-async def app_recommendation(app_key: str, session: AsyncSession = Depends(get_session)):
+async def app_recommendation(
+    app_key: str,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    resolution = await resolve_target_scope(session, target_scope, allow_multi=False)
+    target = resolution.servers[0]
+    capabilities = await capabilities_for_servers(session, [target.id])
+    if capability_status(capabilities.get(target.id, {}), "docker") != "available":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=APP_INSTALL_TARGET_UNAVAILABLE)
+    if not is_local_server(target):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=APP_INSTALL_TARGET_UNAVAILABLE)
     return await install_recommendation(session, app_key)
+
+
+@router.get("/operations")
+async def operations(session: AsyncSession = Depends(get_session)):
+    rows = (
+        await session.execute(
+            select(OpsTask)
+            .where(OpsTask.source == "marketplace", OpsTask.task_type.in_(MARKETPLACE_OPERATION_TYPES))
+            .where(OpsTask.status.in_(("queued", "running")))
+            .order_by(desc(OpsTask.created_at), desc(OpsTask.id))
+            .limit(20)
+        )
+    ).scalars().all()
+    return [serialize_operation(row) for row in rows]
+
+
+@router.get("/operations/{operation_id}")
+async def operation_detail(operation_id: int, session: AsyncSession = Depends(get_session)):
+    task = await session.get(OpsTask, operation_id)
+    if task is None or task.source != "marketplace" or task.task_type not in MARKETPLACE_OPERATION_TYPES:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="应用操作不存在")
+    return serialize_operation(task)
 
 
 @router.post("/apps", dependencies=[Depends(require_admin)])
@@ -92,19 +140,29 @@ async def delete_template(app_key: str, session: AsyncSession = Depends(get_sess
     return {"key": app_key, "deleted": True}
 
 
-@router.post("/install", dependencies=[Depends(require_admin)])
-async def install(payload: InstallAppRequest, session: AsyncSession = Depends(get_session)):
-    result = await install_app(
+@router.post("/install", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(require_admin)])
+async def install(payload: InstallAppRequest, background_tasks: BackgroundTasks, session: AsyncSession = Depends(get_session)):
+    resolution = await resolve_target_scope(session, payload.target_scope, allow_multi=False)
+    target = resolution.servers[0]
+    capabilities = await capabilities_for_servers(session, [target.id])
+    if capability_status(capabilities.get(target.id, {}), "docker") != "available":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=APP_INSTALL_TARGET_UNAVAILABLE)
+    if not is_local_server(target):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=APP_INSTALL_TARGET_UNAVAILABLE)
+    result = await queue_app_install(
         session,
+        server_id=target.id,
         app_key=payload.app_key,
         name=payload.name,
         host_port=payload.host_port,
         data_path=payload.data_path,
         data_volume_name=payload.data_volume_name,
     )
+    await session.commit()
+    task_payload = payload.model_dump()
+    task_payload["server_id"] = target.id
+    background_tasks.add_task(run_app_install_task, result["task"].id, task_payload)
     return {
-        "instance_id": result["instance"].id,
-        "url": result["url"],
         "operation": serialize_operation(result["task"]),
     }
 
@@ -175,10 +233,15 @@ async def backup_app_instance(instance_id: int, session: AsyncSession = Depends(
 def serialize_operation(task: OpsTask) -> dict:
     return {
         "id": task.id,
+        "server_id": task.server_id,
+        "source": task.source,
         "title": task.title,
+        "task_type": task.task_type,
         "status": task.status,
         "risk_level": task.risk_level,
+        "plan": task.plan,
         "steps": task.steps,
+        "confirmations": task.confirmations,
         "result": task.result,
         "created_at": task.created_at,
         "updated_at": task.updated_at,

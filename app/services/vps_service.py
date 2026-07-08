@@ -4,6 +4,8 @@ import base64
 import asyncio
 import copy
 import hashlib
+import hmac
+import io
 import json
 import os
 import re
@@ -23,10 +25,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models import OpsTask, Server
+from app.services.credential_service import save_server_private_key, serialize_credential_status
+from app.services.runner_service import is_local_server
 
 
 SENSITIVE_KEY_PARTS = ("token", "password", "private_key", "secret", "credential")
-STACKPILOT_VPS_KEY_NAME = "stackpilot_vps_ed25519"
 BOOTSTRAP_STEP_LABELS = ["生成密钥", "密码连接", "写入公钥", "免密复验", "保存记录", "安装脚本", "安装验证"]
 PROTOCOL_ENV_FLAGS = {
     "vless": "ENABLE_VLESS_REALITY",
@@ -198,11 +201,20 @@ class VpsBootstrapError(Exception):
         return {"message": self.message, "steps": scrub_sensitive_payload(self.steps)}
 
 
+class VpsSubscriptionUrlError(Exception):
+    def __init__(self, message: str, *, status_code: int = 409):
+        self.message = message
+        self.status_code = status_code
+        super().__init__(message)
+
+
 async def bootstrap_vps_server(session: AsyncSession, payload: dict[str, Any]) -> dict[str, Any]:
     normalized = normalize_bootstrap_payload(payload)
     password = str(payload.get("password") or "")
     secrets = [password]
     remote_result = await asyncio.to_thread(_configure_vps_access_with_password, normalized, password)
+    private_key = str(remote_result.pop("private_key", "") or "")
+    host_key_fingerprint = str(remote_result.pop("host_key_fingerprint", "") or "")
     password = ""
 
     server = await find_bootstrap_server(
@@ -234,6 +246,17 @@ async def bootstrap_vps_server(session: AsyncSession, payload: dict[str, Any]) -
     scrub_server_secrets(server)
     await session.flush()
     await session.refresh(server)
+    credential_status: dict[str, object] | None = None
+    if private_key:
+        credential = await save_server_private_key(
+            session,
+            server,
+            username=server.ssh_user,
+            private_key=private_key,
+            host_key_fingerprint=host_key_fingerprint or None,
+            trust_host_key=False,
+        )
+        credential_status = serialize_credential_status(credential)
 
     steps = [*remote_result["steps"], _operation_step("保存记录", "done", "VPS 记录已创建" if created else "VPS 记录已更新")]
     confirmations: list[dict[str, Any]] = []
@@ -283,6 +306,7 @@ async def bootstrap_vps_server(session: AsyncSession, payload: dict[str, Any]) -
                 "port": normalized["port"],
                 "ssh_user": normalized["ssh_user"],
                 "key_fingerprint": remote_result["key"]["fingerprint"],
+                "credential_status": credential_status,
                 "run_install": normalized["run_install"],
                 "confirm_install": normalized["confirm_install"],
                 "install": install_result,
@@ -303,6 +327,7 @@ async def bootstrap_vps_server(session: AsyncSession, payload: dict[str, Any]) -
         "operation": serialize_bootstrap_operation(task),
         "steps": steps,
         "key": remote_result["key"],
+        "credential_status": credential_status,
         "install": install_result,
     }
     return scrub_known_secrets(response, secrets)
@@ -395,48 +420,17 @@ def clean_bootstrap_install_config(config: dict[str, Any]) -> dict[str, Any]:
     return scrub_sensitive_payload(cleaned)
 
 
-def stackpilot_vps_private_key_path() -> Path:
-    return Path(settings.data_dir) / "ssh" / STACKPILOT_VPS_KEY_NAME
-
-
-def stackpilot_vps_public_key_path() -> Path:
-    return stackpilot_vps_private_key_path().with_suffix(".pub")
-
-
-def ensure_stackpilot_vps_key() -> dict[str, str]:
-    private_key = stackpilot_vps_private_key_path()
-    public_key = stackpilot_vps_public_key_path()
-    private_key.parent.mkdir(parents=True, exist_ok=True)
-    if not private_key.exists():
-        result = subprocess.run(
-            ["ssh-keygen", "-t", "ed25519", "-N", "", "-C", "stackpilot-vps", "-f", str(private_key)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if result.returncode != 0:
-            raise VpsBootstrapError(
-                f"生成本地 SSH key 失败：{redact_text(result.stderr or result.stdout or 'ssh-keygen 执行失败')}",
-                steps=[_operation_step("生成密钥", "failed", result.stderr or result.stdout or "ssh-keygen 执行失败")],
-            )
-    if not public_key.exists():
-        result = subprocess.run(["ssh-keygen", "-y", "-f", str(private_key)], capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            raise VpsBootstrapError(
-                f"读取本地 SSH 公钥失败：{redact_text(result.stderr or result.stdout or 'ssh-keygen 执行失败')}",
-                steps=[_operation_step("生成密钥", "failed", result.stderr or result.stdout or "ssh-keygen 执行失败")],
-            )
-        public_key.write_text(result.stdout.strip() + "\n", encoding="utf-8")
-    try:
-        os.chmod(private_key, 0o600)
-        os.chmod(public_key, 0o644)
-    except OSError:
-        pass
-    public_text = public_key.read_text(encoding="utf-8").strip()
+def generate_bootstrap_keypair() -> dict[str, str]:
+    key = paramiko.RSAKey.generate(bits=3072)
+    private_buffer = io.StringIO()
+    key.write_private_key(private_buffer)
+    private_key = private_buffer.getvalue().strip()
+    public_key = f"{key.get_name()} {key.get_base64()} stackpilot-vps"
     return {
-        "public_key": public_text,
-        "public_key_path": str(public_key),
-        "fingerprint": public_key_fingerprint(public_text),
+        "public_key": public_key,
+        "private_key": private_key,
+        "public_key_path": "",
+        "fingerprint": public_key_fingerprint(public_key),
     }
 
 
@@ -454,21 +448,30 @@ def public_key_fingerprint(public_key: str) -> str:
 def _configure_vps_access_with_password(payload: dict[str, Any], password: str) -> dict[str, Any]:
     steps: list[dict[str, Any]] = []
     try:
-        key = ensure_stackpilot_vps_key()
+        key = generate_bootstrap_keypair()
+        private_key = key["private_key"]
         steps.append(_operation_step("生成密钥", "done", f"专用公钥已准备：{key['fingerprint']}"))
         client = _password_ssh_client(payload, password)
+        host_key_fingerprint = _client_host_key_fingerprint(client)
+        host_key = _client_host_key(client)
         steps.append(_operation_step("密码连接", "done", f"{payload['ssh_user']}@{payload['host']}:{payload['port']} 已连接"))
         try:
             write_result = _write_remote_authorized_key(client, key["public_key"])
             steps.append(_operation_step("写入公钥", "done", write_result))
         finally:
             client.close()
-        probe = detect_server_state(SimpleNamespace(**_runtime_payload(payload)))
+        probe = _probe_bootstrap_private_key(payload, private_key, host_key)
         if probe.get("status") != "available":
             steps.append(_operation_step("免密复验", "failed", str(probe.get("summary") or "免密 SSH 未通过")))
             raise VpsBootstrapError("免密 SSH 复验失败", steps=scrub_sensitive_payload(steps))
         steps.append(_operation_step("免密复验", "done", str(probe.get("summary") or "免密 SSH 已可用")))
-        return {"steps": steps, "key": {"fingerprint": key["fingerprint"], "public_key_path": key["public_key_path"]}, "probe_result": probe}
+        return {
+            "steps": steps,
+            "key": {"fingerprint": key["fingerprint"], "public_key_path": key["public_key_path"]},
+            "private_key": private_key,
+            "host_key_fingerprint": host_key_fingerprint,
+            "probe_result": probe,
+        }
     except VpsBootstrapError as exc:
         if not exc.steps:
             exc.steps = steps
@@ -483,7 +486,7 @@ def _configure_vps_access_with_password(payload: dict[str, Any], password: str) 
 def _password_ssh_client(payload: dict[str, Any], password: str) -> paramiko.SSHClient:
     client = paramiko.SSHClient()
     client.load_system_host_keys()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    client.set_missing_host_key_policy(_CollectHostKeyPolicy())
     try:
         client.connect(
             hostname=payload["host"],
@@ -501,6 +504,11 @@ def _password_ssh_client(payload: dict[str, Any], password: str) -> paramiko.SSH
     except (paramiko.SSHException, OSError) as exc:
         raise VpsBootstrapError("SSH 连接失败", steps=[_operation_step("密码连接", "failed", _bootstrap_exception_message(exc))]) from exc
     return client
+
+
+class _CollectHostKeyPolicy(paramiko.MissingHostKeyPolicy):
+    def missing_host_key(self, client: paramiko.SSHClient, hostname: str, key: paramiko.PKey) -> None:
+        client.get_host_keys().add(hostname, key.get_name(), key)
 
 
 def _write_remote_authorized_key(client: paramiko.SSHClient, public_key: str) -> str:
@@ -538,6 +546,61 @@ fi
     return "公钥已存在" if detail == "present" else "公钥已写入 authorized_keys"
 
 
+def _client_host_key_fingerprint(client: paramiko.SSHClient) -> str:
+    key = _client_host_key(client)
+    return _host_key_fingerprint(key)
+
+
+def _client_host_key(client: paramiko.SSHClient) -> paramiko.PKey | None:
+    transport = client.get_transport()
+    return transport.get_remote_server_key() if transport else None
+
+
+def _host_key_fingerprint(key: paramiko.PKey | None) -> str:
+    if key is None:
+        return ""
+    digest = hashlib.sha256(key.asbytes()).digest()
+    return "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
+
+
+def _probe_bootstrap_private_key(payload: dict[str, Any], private_key: str, host_key: paramiko.PKey | None) -> dict[str, Any]:
+    started = time.perf_counter()
+    client = paramiko.SSHClient()
+    if host_key is not None:
+        client.get_host_keys().add(payload["host"], host_key.get_name(), host_key)
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
+    try:
+        client.connect(
+            hostname=payload["host"],
+            port=payload["port"],
+            username=payload["ssh_user"],
+            pkey=paramiko.RSAKey.from_private_key(io.StringIO(private_key)),
+            timeout=12,
+            banner_timeout=12,
+            auth_timeout=12,
+            look_for_keys=False,
+            allow_agent=False,
+        )
+        _, stdout, stderr = client.exec_command("printf 'ok\\n'", timeout=10)
+        exit_status = stdout.channel.recv_exit_status()
+        out = stdout.read().decode("utf-8", "replace")
+        err = stderr.read().decode("utf-8", "replace")
+    except (paramiko.AuthenticationException, paramiko.SSHException, OSError) as exc:
+        return {"status": "unavailable", "latency_ms": None, "summary": _bootstrap_exception_message(exc), "checked_at": datetime.utcnow(), "detected": {}}
+    finally:
+        client.close()
+    latency = max(1, round((time.perf_counter() - started) * 1000))
+    if exit_status != 0:
+        return {
+            "status": "unavailable",
+            "latency_ms": latency,
+            "summary": redact_text(err or out or f"远端命令退出 {exit_status}"),
+            "checked_at": datetime.utcnow(),
+            "detected": {},
+        }
+    return {"status": "available", "latency_ms": latency, "summary": f"免密 SSH 检查完成，耗时 {latency} ms", "checked_at": datetime.utcnow(), "detected": {}}
+
+
 def run_sing_box_plus_install(server: Any, config: dict[str, Any]) -> dict[str, Any]:
     env = build_sing_box_plus_install_env(config, getattr(server, "name", "VPS"))
     try:
@@ -573,6 +636,84 @@ bash "$script_path"
     probe_ok = probe.get("status") == "available"
     steps.append(_operation_step("安装验证", "done" if probe_ok else "failed", str(probe.get("summary") or "安装后检测完成")))
     return {"status": "success" if probe_ok else "failed", "steps": steps, "probe_result": probe}
+
+
+def run_sing_box_plus_rotate_ports(server: Any) -> dict[str, Any]:
+    steps: list[dict[str, Any]] = []
+    backup = _run_remote_shell(server, _backup_script(), timeout=40)
+    if backup["returncode"] != 0:
+        error_tail = _tail_text(backup["stderr"] or backup["stdout"] or "远端备份失败")
+        return {
+            "status": "failed",
+            "steps": [
+                _operation_step("检查端口", "failed", error_tail),
+                _operation_step("备份配置", "pending", "备份未执行"),
+                _operation_step("更新端口", "pending", "端口未改动"),
+                _operation_step("重载服务", "pending", "服务未重载"),
+                _operation_step("验证订阅", "pending", "订阅未验证"),
+            ],
+            "error_tail": error_tail,
+        }
+    backup_path = _parse_detection_output(backup["stdout"]).get("backup_path", "")
+
+    try:
+        source = resolve_sing_box_plus_script_path().read_text(encoding="utf-8")
+        script = build_sing_box_plus_rotate_ports_script(source)
+    except (FileNotFoundError, VpsBootstrapError) as exc:
+        error_tail = redact_text(str(exc))
+        return {
+            "status": "failed",
+            "steps": [
+                _operation_step("检查端口", "done", "免密 SSH 可用"),
+                _operation_step("备份配置", "done", backup_path or "已生成远端备份"),
+                _operation_step("更新端口", "failed", error_tail),
+                _operation_step("重载服务", "pending", "服务未重载"),
+                _operation_step("验证订阅", "pending", "订阅未验证"),
+            ],
+            "backup_path": backup_path,
+            "error_tail": error_tail,
+        }
+
+    encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+    remote_script = f"""
+set -eu
+work_dir="/tmp/stackpilot-sing-box-plus"
+script_path="$work_dir/sing-box-plus.sh"
+mkdir -p "$work_dir"
+printf '%s' {shlex.quote(encoded)} | base64 -d > "$script_path"
+chmod 700 "$script_path"
+bash "$script_path"
+"""
+    output = _run_remote_shell(server, remote_script, timeout=900)
+    if output["returncode"] != 0:
+        error_tail = _tail_text(output["stderr"] or output["stdout"] or "远端换端口失败")
+        return {
+            "status": "failed",
+            "steps": [
+                _operation_step("检查端口", "done", "免密 SSH 可用"),
+                _operation_step("备份配置", "done", backup_path or "已生成远端备份"),
+                _operation_step("更新端口", "failed", error_tail),
+                _operation_step("重载服务", "pending", "服务未确认"),
+                _operation_step("验证订阅", "pending", "订阅未验证"),
+            ],
+            "backup_path": backup_path,
+            "error_tail": error_tail,
+        }
+
+    probe = detect_server_state(server)
+    probe_ok = _probe_success(probe)
+    probe_status = "done" if probe_ok else "failed" if probe.get("status") == "unavailable" else "warning"
+    steps.extend(
+        [
+            _operation_step("检查端口", "done", "免密 SSH 可用"),
+            _operation_step("备份配置", "done", backup_path or "已生成远端备份"),
+            _operation_step("更新端口", "done", "Sing-Box-Plus 已重新分配端口"),
+            _operation_step("重载服务", "done", "Sing-Box 已重载"),
+            _operation_step("验证订阅", probe_status, _health_summary(probe)),
+        ]
+    )
+    status_value = "success" if _operation_steps_ok(steps) else "failed" if any(item["status"] == "failed" for item in steps) else "warning"
+    return {"status": status_value, "steps": steps, "backup_path": backup_path, "probe_result": probe}
 
 
 def build_sing_box_plus_install_env(config: dict[str, Any], name: str) -> dict[str, str]:
@@ -619,6 +760,26 @@ def build_sing_box_plus_noninteractive_script(source: str, env: dict[str, str]) 
     rewritten = re.sub(r"\n# ===== 入口 =====\s*\nmenu\s*$", "\n" + entry + "\n", normalized)
     if rewritten == normalized:
         raise VpsBootstrapError("Sing-Box-Plus 脚本入口未匹配，已停止安装")
+    return rewritten
+
+
+def build_sing_box_plus_rotate_ports_script(source: str) -> str:
+    normalized = source.replace("\r\n", "\n").replace("\r", "\n")
+    entry = "\n".join(
+        [
+            "# ===== StackPilot 非交互入口 =====",
+            "if ensure_installed_or_hint; then",
+            "  rotate_ports",
+            "else",
+            "  exit 1",
+            "fi",
+        ]
+    )
+    rewritten = re.sub(r"\n# ===== 入口 =====\s*\nmenu\s*$", "\n" + entry + "\n", normalized)
+    if rewritten == normalized:
+        raise VpsBootstrapError("Sing-Box-Plus 脚本入口未匹配，已停止换端口")
+    if "rotate_ports" not in normalized:
+        raise VpsBootstrapError("Sing-Box-Plus 脚本缺少 rotate_ports")
     return rewritten
 
 
@@ -703,12 +864,15 @@ def _apply_bootstrap_server_metadata(server: Server, payload: dict[str, Any]) ->
         server.subscription_domain = str(payload["config"]["subscription_domain"])
     if payload["config"].get("subscription_scheme"):
         server.subscription_scheme = str(payload["config"]["subscription_scheme"])
+    expected_node_host = _bootstrap_expected_node_host(payload)
     if payload["config"].get("expected_node_host"):
-        server.expected_node_host = str(payload["config"]["expected_node_host"])
-    elif not server.expected_node_host:
-        server.expected_node_host = payload["host"]
+        server.expected_node_host = expected_node_host
+    elif _bootstrap_uses_domain_entry(payload) or not server.expected_node_host:
+        server.expected_node_host = expected_node_host
     if payload["config"].get("sni"):
         server.sni = str(payload["config"]["sni"])
+    if server.expected_node_host:
+        config["expected_node_host"] = server.expected_node_host
     server.install_config = scrub_sensitive_payload(config)
 
 
@@ -723,10 +887,29 @@ def _runtime_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "ssh_user": payload["ssh_user"],
         "subscription_domain": config.get("subscription_domain"),
         "subscription_scheme": config.get("subscription_scheme"),
-        "expected_node_host": config.get("expected_node_host") or payload["host"],
+        "expected_node_host": _bootstrap_expected_node_host(payload),
         "sni": config.get("sni"),
         "install_config": config,
     }
+
+
+def _bootstrap_expected_node_host(payload: dict[str, Any]) -> str:
+    config = payload.get("config") if isinstance(payload.get("config"), dict) else {}
+    explicit = str(config.get("expected_node_host") or "").strip()
+    if explicit:
+        return explicit
+    subscription_domain = str(config.get("subscription_domain") or "").strip()
+    web_entry = str(config.get("web_entry") or "disabled").strip()
+    if subscription_domain and web_entry != "disabled":
+        return subscription_domain
+    return str(payload.get("host") or "").strip()
+
+
+def _bootstrap_uses_domain_entry(payload: dict[str, Any]) -> bool:
+    config = payload.get("config") if isinstance(payload.get("config"), dict) else {}
+    subscription_domain = str(config.get("subscription_domain") or "").strip()
+    web_entry = str(config.get("web_entry") or "disabled").strip()
+    return bool(subscription_domain and web_entry != "disabled")
 
 
 def scrub_known_secrets(value: Any, secrets: list[str] | tuple[str, ...]) -> Any:
@@ -831,40 +1014,28 @@ def _bootstrap_exception_message(exc: Exception) -> str:
     return redact_text(message)
 
 
+def _remote_network_service_unavailable(message: str) -> dict[str, Any]:
+    return {
+        "status": "unavailable",
+        "latency_ms": None,
+        "summary": message,
+        "checked_at": datetime.utcnow(),
+        "detected": {},
+    }
+
+
+class _RemoteShellError(Exception):
+    pass
+
+
 def detect_server_state(server: Server) -> dict[str, Any]:
     started = time.perf_counter()
-    local_target = server.host in {"localhost", "127.0.0.1", "::1"} or server.auth_type == "local-docker-socket"
-    script = _detection_script().replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
-    try:
-        if local_target:
-            result = subprocess.run(
-                ["sh", "-s"],
-                input=script,
-                capture_output=True,
-                timeout=15,
-                check=False,
-            )
-        else:
-            result = subprocess.run(
-                _ssh_command(server),
-                input=script,
-                capture_output=True,
-                timeout=20,
-                check=False,
-            )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return {
-            "status": "unavailable",
-            "latency_ms": None,
-            "summary": f"免密 SSH 检查失败：{exc}",
-            "checked_at": datetime.utcnow(),
-            "detected": {},
-        }
+    result = _run_remote_shell_capture(server, _detection_script(), timeout=15, action="网络服务状态检查")
 
     latency = max(1, round((time.perf_counter() - started) * 1000))
-    stdout = _decode_output(result.stdout)
-    stderr = _decode_output(result.stderr)
-    if result.returncode != 0:
+    stdout = result["stdout"]
+    stderr = result["stderr"]
+    if result["returncode"] != 0:
         message = redact_text((stderr or stdout or "ssh exited with non-zero status").strip().splitlines()[-1])
         return {
             "status": "unavailable",
@@ -887,15 +1058,6 @@ def detect_server_state(server: Server) -> dict[str, Any]:
 
 
 def _ssh_command(server: Server) -> list[str]:
-    env = {
-        "CERT_DOMAIN": getattr(server, "subscription_domain", None) or "",
-        "TARGET_HOST": server.host,
-        "SUBSCRIPTION_SCHEME": getattr(server, "subscription_scheme", None) or "",
-        "SUBSCRIPTION_HOST": getattr(server, "subscription_domain", None) or "",
-        "EXPECTED_NODE_HOST": getattr(server, "expected_node_host", None) or "",
-        "BLOCKED_DOMAINS": ",".join(_blocked_domains(server)),
-    }
-    env_prefix = " ".join(f"{key}={shlex.quote(str(value))}" for key, value in env.items())
     command = [
         "ssh",
         "-o",
@@ -903,12 +1065,11 @@ def _ssh_command(server: Server) -> list[str]:
         "-o",
         "ConnectTimeout=6",
         "-o",
-        "StrictHostKeyChecking=accept-new",
-        *_ssh_identity_args(),
+        "StrictHostKeyChecking=yes",
         "-p",
         str(server.port),
         f"{server.ssh_user}@{server.host}",
-        f"{env_prefix} sh -s",
+        _remote_shell_command(server),
     ]
     run_as_user = settings.vps_ssh_run_as_user.strip()
     if not run_as_user:
@@ -916,11 +1077,131 @@ def _ssh_command(server: Server) -> list[str]:
     return ["sudo", "-n", "-H", "-u", run_as_user, *command]
 
 
-def _ssh_identity_args() -> list[str]:
-    private_key = stackpilot_vps_private_key_path()
-    if not private_key.exists():
-        return []
-    return ["-i", str(private_key), "-o", "IdentitiesOnly=yes"]
+def _remote_shell_env(server: Server) -> dict[str, str]:
+    return {
+        "CERT_DOMAIN": str(getattr(server, "subscription_domain", None) or ""),
+        "TARGET_HOST": str(getattr(server, "host", "") or ""),
+        "SUBSCRIPTION_SCHEME": str(getattr(server, "subscription_scheme", None) or ""),
+        "SUBSCRIPTION_HOST": str(getattr(server, "subscription_domain", None) or ""),
+        "EXPECTED_NODE_HOST": str(getattr(server, "expected_node_host", None) or ""),
+        "BLOCKED_DOMAINS": ",".join(_blocked_domains(server)),
+    }
+
+
+def _remote_shell_command(server: Server) -> str:
+    env_prefix = " ".join(f"{key}={shlex.quote(value)}" for key, value in _remote_shell_env(server).items())
+    return f"{env_prefix} sh -s"
+
+
+def _run_ssh_script(server: Server, script: str, *, timeout: int, action: str) -> dict[str, Any]:
+    blocked = _remote_shell_unavailable_message(server, action)
+    if blocked:
+        return {"returncode": 1, "stdout": "", "stderr": blocked}
+    client = paramiko.SSHClient()
+    expected_fingerprint = _embedded_host_key_fingerprint(server)
+    client.set_missing_host_key_policy(_PinnedRemoteHostKeyPolicy(expected_fingerprint))
+    try:
+        client.connect(
+            hostname=str(getattr(server, "host", "")),
+            port=int(getattr(server, "port", 22) or 22),
+            username=_embedded_ssh_username(server),
+            pkey=_load_ssh_private_key(_embedded_private_key(server)),
+            timeout=min(max(timeout, 1), 15),
+            banner_timeout=min(max(timeout, 1), 15),
+            auth_timeout=min(max(timeout, 1), 15),
+            look_for_keys=False,
+            allow_agent=False,
+        )
+        _verify_remote_host_key(client, expected_fingerprint)
+        stdin, stdout, stderr = client.exec_command(_remote_shell_command(server), timeout=timeout)
+        stdin.write(script.replace("\r\n", "\n").replace("\r", "\n"))
+        stdin.flush()
+        stdin.channel.shutdown_write()
+        out = _decode_output(stdout.read())
+        err = _decode_output(stderr.read())
+        exit_status = stdout.channel.recv_exit_status()
+    except _RemoteShellError as exc:
+        return {"returncode": 1, "stdout": "", "stderr": redact_text(str(exc))}
+    except paramiko.AuthenticationException:
+        return {"returncode": 1, "stdout": "", "stderr": "SSH 认证失败，请检查 SSH 用户和目标服务器 authorized_keys。"}
+    except (paramiko.SSHException, OSError, TimeoutError, ValueError) as exc:
+        detail = str(exc).strip() or exc.__class__.__name__
+        return {"returncode": 1, "stdout": "", "stderr": redact_text(detail)}
+    finally:
+        client.close()
+    return {"returncode": exit_status, "stdout": out, "stderr": redact_text(err)}
+
+
+def _remote_shell_unavailable_message(server: Server, action: str) -> str:
+    credential_status = str(getattr(server, "credential_status", "") or "").strip()
+    host_key_status = str(
+        getattr(server, "credential_host_key_status", None)
+        or getattr(server, "host_key_status", None)
+        or ""
+    ).strip()
+    if credential_status in {"", "missing"} and not _embedded_private_key(server):
+        return f"请先保存 SSH 私钥并确认主机指纹后再执行{action}。"
+    if host_key_status != "trusted":
+        return f"请先确认 SSH 主机指纹后再执行{action}。"
+    if not _embedded_host_key_fingerprint(server):
+        return f"缺少 SSH 主机指纹，请重新检测并确认后再执行{action}。"
+    if not _embedded_private_key(server):
+        return f"SSH 私钥未加载，请重新保存凭据后再执行{action}。"
+    return ""
+
+
+def _embedded_private_key(server: Server) -> str:
+    return str(getattr(server, "execution_private_key", "") or getattr(server, "private_key", "") or "").strip()
+
+
+def _embedded_ssh_username(server: Server) -> str:
+    return str(getattr(server, "credential_username", "") or getattr(server, "ssh_user", "") or "root").strip() or "root"
+
+
+def _embedded_host_key_fingerprint(server: Server) -> str:
+    return str(
+        getattr(server, "credential_host_key_fingerprint", None)
+        or getattr(server, "host_key_fingerprint", None)
+        or ""
+    ).strip()
+
+
+def _load_ssh_private_key(private_key: str) -> paramiko.PKey:
+    key_classes = [
+        paramiko.RSAKey,
+        paramiko.ECDSAKey,
+        paramiko.Ed25519Key,
+        getattr(paramiko, "DSSKey", None),
+    ]
+    for key_class in [item for item in key_classes if item is not None]:
+        try:
+            return key_class.from_private_key(io.StringIO(private_key))
+        except (paramiko.SSHException, ValueError):
+            continue
+    raise _RemoteShellError("SSH 私钥无法用于连接目标服务器")
+
+
+class _PinnedRemoteHostKeyPolicy(paramiko.MissingHostKeyPolicy):
+    def __init__(self, expected_fingerprint: str) -> None:
+        self.expected_fingerprint = expected_fingerprint
+
+    def missing_host_key(self, client: paramiko.SSHClient, hostname: str, key: paramiko.PKey) -> None:
+        _compare_remote_host_key(key, self.expected_fingerprint)
+        client.get_host_keys().add(hostname, key.get_name(), key)
+
+
+def _verify_remote_host_key(client: paramiko.SSHClient, expected_fingerprint: str) -> None:
+    transport = client.get_transport()
+    key = transport.get_remote_server_key() if transport else None
+    _compare_remote_host_key(key, expected_fingerprint)
+
+
+def _compare_remote_host_key(key: paramiko.PKey | None, expected_fingerprint: str) -> None:
+    actual = _host_key_fingerprint(key)
+    if not actual:
+        raise _RemoteShellError("未获取到目标服务器主机指纹")
+    if not expected_fingerprint or not hmac.compare_digest(actual, expected_fingerprint):
+        raise _RemoteShellError("目标服务器主机指纹不匹配")
 
 
 def apply_probe_result(server: Server, result: dict[str, Any]) -> None:
@@ -1082,6 +1363,8 @@ def prepare_vps_operation(server: Server, operation_type: str, *, confirm: bool 
         raise ValueError("不支持的 VPS 操作")
     plan = [_operation_step(label) for label in definition["steps"]]
     if operation_type in HIGH_RISK_OPERATION_TYPES:
+        if confirm and operation_type in {"install", "rotate-ports"}:
+            return execute_vps_operation(server, operation_type, config=config or {}, definition=definition, plan=plan)
         return {
             "title": f"{definition['title']} · {server.name}",
             "task_type": f"vps_{operation_type}",
@@ -1189,6 +1472,63 @@ def execute_vps_operation(
             "confirmations": [],
             "result": {**lint, "next_step": "" if status_value == "success" else "修复本地脚本或清单路径后重新预检。"},
         }
+    if operation_type == "install":
+        active_config = copy.deepcopy(config or getattr(server, "install_config", None) or {})
+        if not active_config:
+            raise ValueError("安装任务缺少安装配置")
+        installed = run_sing_box_plus_install(server, active_config)
+        status_value = str(installed.get("status") or "failed")
+        steps = installed.get("steps") if isinstance(installed.get("steps"), list) else []
+        if not steps:
+            detail = str(installed.get("error_tail") or "远端安装未返回步骤")
+            steps = [_operation_step("执行安装", "failed", detail)]
+        next_step = ""
+        if status_value != "success":
+            next_step = "查看失败步骤，修复远端脚本或服务后重新执行安装。"
+        return {
+            "title": f"{definition['title']} · {server.name}",
+            "task_type": f"vps_{operation_type}",
+            "operation_type": operation_type,
+            "status": status_value,
+            "risk_level": definition["risk_level"],
+            "plan": [{**item, "status": "done" if status_value == "success" else item["status"]} for item in plan],
+            "steps": steps,
+            "confirmations": [],
+            "result": scrub_sensitive_payload(
+                {
+                    "summary": _health_summary(installed["probe_result"]) if isinstance(installed.get("probe_result"), dict) else installed.get("error_tail", ""),
+                    "probe_result": installed.get("probe_result"),
+                    "next_step": next_step,
+                }
+            ),
+        }
+    if operation_type == "rotate-ports":
+        rotated = run_sing_box_plus_rotate_ports(server)
+        status_value = str(rotated.get("status") or "failed")
+        steps = rotated.get("steps") if isinstance(rotated.get("steps"), list) else []
+        next_step = ""
+        if status_value == "warning":
+            next_step = "端口已更换；检查云防火墙和订阅验证结果。"
+        elif status_value != "success":
+            next_step = "查看失败步骤，修复远端脚本或服务后重新执行。"
+        return {
+            "title": f"{definition['title']} · {server.name}",
+            "task_type": f"vps_{operation_type}",
+            "operation_type": operation_type,
+            "status": status_value,
+            "risk_level": definition["risk_level"],
+            "plan": [{**item, "status": "done" if status_value == "success" else item["status"]} for item in plan],
+            "steps": steps,
+            "confirmations": [],
+            "result": scrub_sensitive_payload(
+                {
+                    "summary": _health_summary(rotated["probe_result"]) if isinstance(rotated.get("probe_result"), dict) else rotated.get("error_tail", ""),
+                    "backup_path": rotated.get("backup_path", ""),
+                    "probe_result": rotated.get("probe_result"),
+                    "next_step": next_step,
+                }
+            ),
+        }
     raise ValueError("不支持的 VPS 操作")
 
 
@@ -1228,7 +1568,28 @@ def resolve_sing_box_inventory_path(path: str | None = None) -> Path:
     raise FileNotFoundError("未配置 Sing-Box-Plus 清单路径")
 
 
+def _read_sing_box_inventory_document(path: Path) -> dict[str, Any]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Sing-Box-Plus 清单不存在：{path}") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Sing-Box-Plus 清单不是有效 JSON：{exc}") from exc
+    if not isinstance(raw, dict):
+        raise ValueError("Sing-Box-Plus 清单根节点必须是对象")
+    servers = raw.get("servers")
+    if not isinstance(servers, list):
+        raise ValueError("Sing-Box-Plus 清单缺少 servers 数组")
+    return raw
+
+
+def _write_sing_box_inventory_document(path: Path, raw: dict[str, Any]) -> None:
+    text = json.dumps(raw, ensure_ascii=False, indent=2) + "\n"
+    path.write_text(text, encoding="utf-8")
+
+
 def build_inventory_diff(stackpilot_servers: list[Server], inventory: dict[str, Any]) -> dict[str, Any]:
+    stackpilot_servers = inventory_managed_servers(stackpilot_servers)
     by_name = {str(server.name).lower(): server for server in stackpilot_servers}
     by_host = {str(server.host): server for server in stackpilot_servers}
     matched_ids: set[int] = set()
@@ -1274,13 +1635,16 @@ async def sync_sing_box_inventory(
     names: list[str] | None = None,
     path: str | None = None,
 ) -> dict[str, Any]:
+    inventory_path = resolve_sing_box_inventory_path(path)
     inventory = read_sing_box_inventory(path)
+    raw_inventory = _read_sing_box_inventory_document(inventory_path)
     selected_names = {name.strip().lower() for name in (names or []) if name.strip()}
-    servers = (await session.execute(select(Server))).scalars().all()
+    servers = inventory_managed_servers((await session.execute(select(Server))).scalars().all())
     by_name = {str(server.name).lower(): server for server in servers}
     by_host = {str(server.host): server for server in servers}
     created = 0
     updated = 0
+    exported = 0
     skipped = 0
     for item in inventory["servers"]:
         if selected_names and item["name"].lower() not in selected_names:
@@ -1311,13 +1675,26 @@ async def sync_sing_box_inventory(
         _apply_inventory_server(server, item)
         scrub_server_secrets(server)
     await session.flush()
-    refreshed = (await session.execute(select(Server))).scalars().all()
+    refreshed = inventory_managed_servers((await session.execute(select(Server))).scalars().all())
+    exported = _append_stackpilot_servers_to_inventory(raw_inventory, refreshed, inventory, selected_names=selected_names)
+    if exported:
+        _write_sing_box_inventory_document(inventory_path, raw_inventory)
+        inventory = read_sing_box_inventory(str(inventory_path))
     return {
         "created": created,
         "updated": updated,
+        "exported": exported,
         "skipped": skipped,
         "diff": build_inventory_diff(refreshed, inventory),
     }
+
+
+def inventory_managed_servers(servers: list[Server]) -> list[Server]:
+    return [server for server in servers if not is_deployment_host(server)]
+
+
+def is_deployment_host(server: Server) -> bool:
+    return is_local_server(server) or str(getattr(server, "auth_type", "") or "") == "local-docker-socket"
 
 
 def verify_public_subscription(
@@ -1459,6 +1836,9 @@ def scrub_sensitive_payload(value: Any) -> Any:
         cleaned: dict[str, Any] = {}
         for key, item in value.items():
             key_text = str(key)
+            if key_text == "credential_status":
+                cleaned[key_text] = scrub_sensitive_payload(item)
+                continue
             if key_text in {"subscription_url_private", "subscription_token_private"} or _is_sensitive_key(key_text):
                 continue
             if key_text == "subscription_url" and isinstance(item, str):
@@ -1492,6 +1872,129 @@ def subscription_display_url(server: Server) -> str | None:
     if domain:
         return f"{scheme}://{domain}/sub/<redacted>"
     return None
+
+
+def resolve_vps_subscription_url(server: Server) -> dict[str, str]:
+    errors: list[str] = []
+    try:
+        remote_env = _read_remote_subscription_env(server)
+        remote = _subscription_url_from_env_payload(server, remote_env)
+        if remote:
+            return remote
+    except VpsSubscriptionUrlError as exc:
+        errors.append(exc.message)
+
+    legacy = _subscription_url_response(getattr(server, "subscription_url", None), "server")
+    if legacy:
+        return legacy
+
+    detected = (getattr(server, "install_config", None) or {}).get("detected")
+    if isinstance(detected, dict):
+        for key in ("subscription_url_private", "subscription_url"):
+            from_detected = _subscription_url_response(detected.get(key), f"detected:{key}")
+            if from_detected:
+                return from_detected
+        detected_env = {
+            "domain": detected.get("subscription_domain"),
+            "scheme": detected.get("subscription_scheme"),
+            "token": detected.get("subscription_token_private"),
+            "source": "detected",
+        }
+        from_detected_env = _subscription_url_from_env_payload(server, detected_env)
+        if from_detected_env:
+            return from_detected_env
+
+    inventory = _subscription_url_from_inventory(server)
+    if inventory:
+        return inventory
+
+    detail = "未取得完整订阅 token"
+    if errors:
+        detail = f"{detail}；{errors[0]}"
+    raise VpsSubscriptionUrlError(detail)
+
+
+def _subscription_url_response(url: Any, source: str) -> dict[str, str] | None:
+    value = str(url or "").strip()
+    if not value or "<redacted>" in value:
+        return None
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
+        return None
+    path_parts = [item for item in parts.path.split("/") if item]
+    if len(path_parts) < 2 or path_parts[-2] != "sub" or not path_parts[-1] or path_parts[-1] == "<redacted>":
+        return None
+    masked = mask_subscription_url(value)
+    if not masked or masked == value:
+        return None
+    return {"url": value, "masked_url": masked, "source": redact_text(source)}
+
+
+def _subscription_url_from_env_payload(server: Server, payload: dict[str, Any]) -> dict[str, str] | None:
+    token = str(payload.get("token") or payload.get("subscription_token") or "").strip()
+    if not token or "<redacted>" in token:
+        return None
+    domain = str(payload.get("domain") or payload.get("subscription_domain") or getattr(server, "subscription_domain", "") or "").strip()
+    if not domain:
+        return None
+    scheme = str(payload.get("scheme") or payload.get("subscription_scheme") or getattr(server, "subscription_scheme", "") or "").strip().lower()
+    if scheme not in {"http", "https"}:
+        scheme = "http" if domain == getattr(server, "host", "") else "https"
+    url = f"{scheme}://{domain}/sub/{token}"
+    return _subscription_url_response(url, str(payload.get("source") or "remote"))
+
+
+def _read_remote_subscription_env(server: Server) -> dict[str, str]:
+    output = _run_remote_shell_capture(server, _subscription_env_script(), timeout=15, action="订阅配置读取")
+    if output["returncode"] != 0:
+        error_tail = _tail_text(output["stderr"] or output["stdout"] or "远端读取订阅配置失败")
+        raise VpsSubscriptionUrlError(f"远端读取订阅配置失败：{error_tail}")
+    payload = _parse_detection_output(output["stdout"])
+    payload.setdefault("source", "remote:/opt/sing-box")
+    return payload
+
+
+def _subscription_url_from_inventory(server: Server) -> dict[str, str] | None:
+    try:
+        inventory_path = resolve_sing_box_inventory_path()
+        raw = json.loads(inventory_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, json.JSONDecodeError):
+        return None
+    servers = raw.get("servers") if isinstance(raw, dict) else None
+    if not isinstance(servers, list):
+        return None
+    server_name = str(getattr(server, "name", "") or "").strip().lower()
+    server_host = str(getattr(server, "host", "") or "").strip()
+    for item in servers:
+        if not isinstance(item, dict):
+            continue
+        item_name = str(item.get("name") or "").strip().lower()
+        item_host = str(item.get("ip") or item.get("host") or "").strip()
+        if item_name != server_name and item_host != server_host:
+            continue
+        url = item.get("subscriptionUrl") or item.get("subscription_url")
+        response = _subscription_url_response(url, f"inventory:{inventory_path.name}")
+        if response:
+            return response
+    return None
+
+
+def _run_remote_shell_capture(server: Server, script: str, *, timeout: int, action: str = "网络服务维护") -> dict[str, Any]:
+    encoded = script.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
+    if not is_local_server(server):
+        return _run_ssh_script(server, script, timeout=timeout, action=action)
+    try:
+        result = subprocess.run(["sh", "-s"], input=encoded, capture_output=True, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"returncode": 1, "stdout": "", "stderr": redact_text(str(exc))}
+    return {
+        "returncode": result.returncode,
+        "stdout": _decode_output(result.stdout),
+        "stderr": redact_text(_decode_output(result.stderr)),
+    }
 
 
 def lint_sing_box_plus_script() -> dict[str, Any]:
@@ -1718,20 +2221,74 @@ def _failed_operation(
 
 
 def _run_remote_shell(server: Server, script: str, *, timeout: int) -> dict[str, Any]:
-    encoded = script.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
-    local_target = server.host in {"localhost", "127.0.0.1", "::1"} or server.auth_type == "local-docker-socket"
-    try:
-        if local_target:
-            result = subprocess.run(["sh", "-s"], input=encoded, capture_output=True, timeout=timeout, check=False)
-        else:
-            result = subprocess.run(_ssh_command(server), input=encoded, capture_output=True, timeout=timeout, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"returncode": 1, "stdout": "", "stderr": redact_text(str(exc))}
+    output = _run_remote_shell_capture(server, script, timeout=timeout, action="网络服务维护")
     return {
-        "returncode": result.returncode,
-        "stdout": redact_text(_decode_output(result.stdout)),
-        "stderr": redact_text(_decode_output(result.stderr)),
+        "returncode": output["returncode"],
+        "stdout": redact_text(output["stdout"]),
+        "stderr": redact_text(output["stderr"]),
     }
+
+
+def _subscription_env_script() -> str:
+    return r'''
+set -u
+
+read_env_value() {
+  file="$1"
+  key_name="$2"
+  [ -r "$file" ] || return 0
+  awk -F= -v key_name="$key_name" '
+    {
+      key=$1
+      sub(/^[ \t]*export[ \t]+/, "", key)
+      gsub(/^[ \t]+|[ \t]+$/, "", key)
+      if (key == key_name) {
+        value=$0
+        sub(/^[^=]*=/, "", value)
+        gsub(/^[ \t]+|[ \t]+$/, "", value)
+        sub(/^"/, "", value)
+        sub(/"$/, "", value)
+        print value
+        exit
+      }
+    }
+  ' "$file"
+}
+
+sub_env="/opt/sing-box/subserver.env"
+main_env="/opt/sing-box/env.conf"
+
+token="$(read_env_value "$sub_env" SUB_TOKEN)"
+token_source="$sub_env"
+if [ -z "$token" ]; then
+  token="$(read_env_value "$main_env" SUB_TOKEN)"
+  token_source="$main_env"
+fi
+
+domain="$(read_env_value "$sub_env" SUB_DOMAIN)"
+domain_source="$sub_env"
+if [ -z "$domain" ]; then
+  domain="$(read_env_value "$main_env" WEB_DOMAIN)"
+  domain_source="$main_env"
+fi
+if [ -z "$domain" ]; then
+  domain="$(read_env_value "$main_env" SUB_DOMAIN)"
+  domain_source="$main_env"
+fi
+
+scheme="$(read_env_value "$sub_env" SUBSCRIPTION_SCHEME)"
+if [ -z "$scheme" ]; then
+  scheme="$(read_env_value "$main_env" SUBSCRIPTION_SCHEME)"
+fi
+if [ -z "$scheme" ]; then
+  scheme="$(read_env_value "$main_env" SUB_SCHEME)"
+fi
+
+[ -n "$domain" ] && printf 'domain=%s\n' "$domain"
+[ -n "$scheme" ] && printf 'scheme=%s\n' "$scheme"
+[ -n "$token" ] && printf 'token=%s\n' "$token"
+printf 'source=remote:%s+%s\n' "$domain_source" "$token_source"
+'''
 
 
 def _backup_script() -> str:
@@ -1800,6 +2357,76 @@ def _inventory_diffs(server: Server, item: dict[str, Any]) -> list[dict[str, str
         for field, left, right in checks
         if str(left or "") != str(right or "")
     ]
+
+
+def _append_stackpilot_servers_to_inventory(
+    raw_inventory: dict[str, Any],
+    servers: list[Server],
+    inventory: dict[str, Any],
+    *,
+    selected_names: set[str],
+) -> int:
+    raw_servers = raw_inventory.get("servers")
+    if not isinstance(raw_servers, list):
+        raise ValueError("Sing-Box-Plus 清单缺少 servers 数组")
+    inventory_names = {str(item["name"]).lower() for item in inventory["servers"]}
+    inventory_hosts = {str(item["host"]) for item in inventory["servers"]}
+    exported = 0
+    for server in servers:
+        if is_deployment_host(server):
+            continue
+        name = str(server.name or "").strip()
+        host = str(server.host or "").strip()
+        if not name or not host:
+            continue
+        if selected_names and name.lower() not in selected_names:
+            continue
+        if name.lower() in inventory_names or host in inventory_hosts:
+            continue
+        raw_servers.append(_inventory_entry_from_stackpilot(server, inventory.get("defaults", {})))
+        inventory_names.add(name.lower())
+        inventory_hosts.add(host)
+        exported += 1
+    return exported
+
+
+def _inventory_entry_from_stackpilot(server: Server, defaults: dict[str, Any]) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "name": str(server.name).strip(),
+        "ip": str(server.host).strip(),
+    }
+    if getattr(server, "port", 22) != 22:
+        entry["sshPort"] = int(server.port)
+    default_user = str(defaults.get("ssh_user") or "root")
+    if str(getattr(server, "ssh_user", "") or "root") != default_user:
+        entry["sshUser"] = str(server.ssh_user)
+    if getattr(server, "region", None):
+        entry["region"] = str(server.region)
+    expected_host = str(getattr(server, "expected_node_host", None) or server.host).strip()
+    if expected_host:
+        entry["expectedNodeHost"] = expected_host
+    subscription_scheme = str(getattr(server, "subscription_scheme", None) or "").strip()
+    if subscription_scheme:
+        entry["subscriptionScheme"] = subscription_scheme
+    subscription_host = str(getattr(server, "subscription_domain", None) or "").strip()
+    if subscription_host:
+        entry["subscriptionHost"] = subscription_host
+    notes = str(getattr(server, "notes", None) or "").strip()
+    entry["notes"] = notes or "StackPilot 自动同步"
+    blocked_domains = _server_blocked_domains(server)
+    if blocked_domains:
+        entry["blockedDomains"] = blocked_domains
+    return entry
+
+
+def _server_blocked_domains(server: Server) -> list[str]:
+    config = getattr(server, "install_config", None) or {}
+    if not isinstance(config, dict):
+        return []
+    blocked = config.get("blocked_domains")
+    if not isinstance(blocked, list):
+        return []
+    return _unique([str(item).strip() for item in blocked if str(item).strip()])
 
 
 def _apply_inventory_server(server: Server, item: dict[str, Any]) -> None:

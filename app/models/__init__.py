@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -68,6 +68,59 @@ class Server(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
 
+class ServerCredential(Base):
+    __tablename__ = "server_credentials"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    server_id: Mapped[int] = mapped_column(ForeignKey("servers.id"), unique=True, index=True, nullable=False)
+    auth_type: Mapped[str] = mapped_column(String(40), default="ssh-key", nullable=False)
+    username: Mapped[str] = mapped_column(String(80), default="root", nullable=False)
+    encrypted_private_key: Mapped[str] = mapped_column(Text, nullable=False)
+    passphrase_secret_ref: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    fingerprint: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    host_key_fingerprint: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    host_key_status: Mapped[str] = mapped_column(String(40), default="unknown", nullable=False)
+    status: Mapped[str] = mapped_column(String(40), default="pending_verification", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class ServerCapability(Base):
+    __tablename__ = "server_capabilities"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    server_id: Mapped[int] = mapped_column(ForeignKey("servers.id"), index=True, nullable=False)
+    key: Mapped[str] = mapped_column(String(80), index=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(40), default="unknown", nullable=False)
+    version: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class ServerNetworkProfile(Base):
+    __tablename__ = "server_network_profiles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    server_id: Mapped[int] = mapped_column(ForeignKey("servers.id"), unique=True, index=True, nullable=False)
+    sing_box_status: Mapped[str] = mapped_column(String(40), default="unknown", nullable=False)
+    sing_box_version: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    nginx_status: Mapped[str] = mapped_column(String(40), default="unknown", nullable=False)
+    nginx_version: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    certificate_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    public_endpoint: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    subscription_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    subscription_domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    subscription_scheme: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    expected_node_host: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    sni: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    rathole_endpoint: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    tunnel_mode: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    detected_config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
 class AppInstance(Base):
     __tablename__ = "app_instances"
 
@@ -112,6 +165,7 @@ class OpsTask(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     server_id: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    batch_id: Mapped[int | None] = mapped_column(ForeignKey("ops_batches.id"), nullable=True)
     source: Mapped[str] = mapped_column(String(40), nullable=False)
     title: Mapped[str] = mapped_column(String(240), nullable=False)
     task_type: Mapped[str] = mapped_column(String(80), nullable=False)
@@ -120,6 +174,41 @@ class OpsTask(Base):
     plan: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
     steps: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
     confirmations: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    result: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class OpsBatch(Base):
+    __tablename__ = "ops_batches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    target_scope: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    operation_type: Mapped[str] = mapped_column(String(80), index=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(40), default="queued", index=True, nullable=False)
+    risk_level: Mapped[str] = mapped_column(String(20), default="low", nullable=False)
+    plan: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    confirmation: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    concurrency: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    created_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class OpsBatchTarget(Base):
+    __tablename__ = "ops_batch_targets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    batch_id: Mapped[int] = mapped_column(ForeignKey("ops_batches.id"), index=True, nullable=False)
+    server_id: Mapped[int] = mapped_column(ForeignKey("servers.id"), index=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(40), default="queued", index=True, nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    stdout_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    stderr_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
     result: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)

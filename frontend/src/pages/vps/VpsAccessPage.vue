@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { ArrowLeft, CheckCircle2, KeyRound, Play, Server, ShieldCheck } from 'lucide-vue-next'
+import { ArrowLeft, Fingerprint, KeyRound, Play, Server, ShieldCheck } from 'lucide-vue-next'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
@@ -17,6 +17,7 @@ const result = ref<VpsBootstrapResult | null>(null)
 const failureSteps = ref<OperationStep[]>([])
 const runInstall = ref(false)
 const confirmInstall = ref(false)
+const confirmingHostKey = ref(false)
 
 const form = reactive({
   name: '',
@@ -47,6 +48,11 @@ const canSubmit = computed(() => {
 })
 
 const displaySteps = computed(() => result.value?.steps || failureSteps.value)
+const credentialStatus = computed(() => result.value?.credential_status || null)
+const hostKeyNeedsConfirmation = computed(() => {
+  const status = credentialStatus.value
+  return Boolean(status?.host_key_fingerprint && status.host_key_status !== 'trusted')
+})
 const target = computed(() => {
   if (!form.host.trim()) return '等待填写连接信息'
   return `${form.ssh_user || 'root'}@${form.host}:${Number(form.port) || 22}`
@@ -70,8 +76,28 @@ function toggleProtocol(protocol: string) {
   form.protocols = [...form.protocols, protocol]
 }
 
+function hostKeyBadgeStatus(value?: string) {
+  if (value === 'trusted') return 'available'
+  if (value === 'fingerprint_mismatch') return 'failed'
+  if (value === 'pending_trust') return 'waiting_confirmation'
+  return value || 'unknown'
+}
+
+function hostKeyStatusLabel(value?: string) {
+  const labels: Record<string, string> = {
+    trusted: '已确认',
+    pending_trust: '待确认',
+    pending_host_key: '待确认',
+    fingerprint_mismatch: '指纹不一致',
+    unknown: '未获取',
+  }
+  return labels[value || 'unknown'] || '待确认'
+}
+
 function bootstrapPayload() {
   const webEntry = runInstall.value ? form.web_entry : 'disabled'
+  const subscriptionDomain = webEntry === 'disabled' ? '' : form.subscription_domain.trim()
+  const expectedNodeHost = emptyToNull(form.expected_node_host) || subscriptionDomain || form.host.trim()
   return {
     name: form.name.trim(),
     host: form.host.trim(),
@@ -91,9 +117,9 @@ function bootstrapPayload() {
       protocols: form.protocols,
       warp_enabled: Boolean(form.warp_enabled),
       web_entry: webEntry,
-      subscription_domain: webEntry === 'disabled' ? '' : form.subscription_domain.trim(),
+      subscription_domain: subscriptionDomain,
       subscription_scheme: form.subscription_scheme,
-      expected_node_host: emptyToNull(form.expected_node_host) || form.host.trim(),
+      expected_node_host: expectedNodeHost,
       template: 'balanced',
     },
   }
@@ -110,13 +136,32 @@ async function submit() {
     const response = await stackpilotApi.bootstrapVps(bootstrapPayload())
     result.value = response
     form.password = ''
-    status.value = response.status === 'success' ? 'VPS 已接入' : 'VPS 已接入，安装等待确认'
+    const needsHostKey = Boolean(response.credential_status?.host_key_fingerprint && response.credential_status.host_key_status !== 'trusted')
+    status.value = needsHostKey ? 'VPS 已接入，待确认主机指纹' : response.status === 'success' ? 'VPS 已接入' : 'VPS 已接入，安装等待确认'
   } catch (err: any) {
     error.value = formatError(err)
     const steps = err?.response?.data?.detail?.steps
     failureSteps.value = Array.isArray(steps) ? steps : []
   } finally {
     loading.value = false
+  }
+}
+
+async function confirmHostKey() {
+  const fingerprint = credentialStatus.value?.host_key_fingerprint
+  const serverId = result.value?.server.id
+  if (!fingerprint || !serverId) return
+  confirmingHostKey.value = true
+  error.value = ''
+  try {
+    const confirmed = await stackpilotApi.confirmHostKey(serverId, { fingerprint })
+    await stackpilotApi.probeCapabilities(serverId)
+    if (result.value) result.value.credential_status = confirmed
+    status.value = `${result.value?.server.name || '服务器'} 主机指纹已确认`
+  } catch (err) {
+    error.value = formatError(err)
+  } finally {
+    confirmingHostKey.value = false
   }
 }
 
@@ -130,7 +175,7 @@ watch(runInstall, (enabled) => {
     <PageHeader title="一键接入 VPS" description="输入 SSH 密码配置免密接入，可选安装 Sing-Box-Plus。">
       <RouterLink class="btn" to="/vps">
         <ArrowLeft :size="17" />
-        返回 VPS 管理
+        返回服务器资产
       </RouterLink>
     </PageHeader>
 
@@ -284,6 +329,17 @@ watch(runInstall, (enabled) => {
             <span>SSH Key</span>
             <strong>{{ result.key.fingerprint }}</strong>
           </div>
+          <div v-if="credentialStatus?.host_key_fingerprint" class="vps-access-host-key">
+            <div>
+              <span>主机指纹</span>
+              <strong class="mono">{{ credentialStatus.host_key_fingerprint }}</strong>
+              <StatusBadge :status="hostKeyBadgeStatus(credentialStatus.host_key_status)" :label="hostKeyStatusLabel(credentialStatus.host_key_status)" />
+            </div>
+            <button v-if="hostKeyNeedsConfirmation" class="btn btn-small" type="button" :disabled="confirmingHostKey" @click="confirmHostKey">
+              <Fingerprint :size="14" />
+              {{ confirmingHostKey ? '确认中' : '确认主机指纹' }}
+            </button>
+          </div>
           <div>
             <span>VPS 记录</span>
             <strong>{{ result.created ? '已创建' : '已更新' }} · {{ result.server.name }}</strong>
@@ -291,7 +347,7 @@ watch(runInstall, (enabled) => {
           <div class="vps-access-next-actions">
             <RouterLink class="btn" to="/vps">
               <ShieldCheck :size="16" />
-              查看 VPS
+              查看服务器
             </RouterLink>
             <RouterLink class="btn btn-primary" :to="`/vps/install?server_id=${result.server.id}`">
               <Play :size="16" />

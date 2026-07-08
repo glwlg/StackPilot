@@ -8,7 +8,7 @@ import LoadingState from '@/components/shared/LoadingState.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
-import type { ComposeLogContainer, ComposeProjectLogs, DockerContainer } from '@/types'
+import type { ComposeLogContainer, ComposeProjectLogs, DockerContainer, TargetScope } from '@/types'
 
 interface ComposeProjectForLogs {
   name: string
@@ -21,6 +21,7 @@ interface ComposeProjectForLogs {
 const props = defineProps<{
   open: boolean
   project: ComposeProjectForLogs | null
+  targetScope?: TargetScope | null
   initialService?: string
   initialContainer?: string
 }>()
@@ -101,7 +102,7 @@ async function loadLogs(showStatus = false) {
       container: containerFilter.value,
       since: since.value,
       until: until.value,
-    })
+    }, props.targetScope)
     if (partialErrorCount.value) {
       status.value = `${partialErrorCount.value} 个容器日志未读取`
     } else if (showStatus) {

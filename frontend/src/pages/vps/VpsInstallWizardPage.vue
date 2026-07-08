@@ -7,6 +7,7 @@ import StatusBadge from '@/components/shared/StatusBadge.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
 import VpsOperationPanel from '@/components/vps/VpsOperationPanel.vue'
 import VpsSubscriptionHealth from '@/components/vps/VpsSubscriptionHealth.vue'
+import { useRouteQueryState } from '@/composables/useRouteQueryState'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
 import type { VpsInstallPlan, VpsOperationRecord, VpsServerRecord } from '@/types'
@@ -27,6 +28,8 @@ const plan = ref<VpsInstallPlan | null>(null)
 const currentOperation = ref<VpsOperationRecord | null>(null)
 const operations = ref<VpsOperationRecord[]>([])
 const protocolOptions = ['VLESS', 'Hysteria2', 'Shadowsocks 2022', 'Shadowsocks', 'TUIC', 'AnyTLS', 'VMess', 'Trojan']
+
+useRouteQueryState('q', search, { defaultValue: '' })
 
 const config = reactive({
   node_name: '',
@@ -153,7 +156,7 @@ function selectServer(row: VpsServerRecord) {
   currentOperation.value = null
   riskConfirmed.value = false
   applyServerConfig(row)
-  router.replace({ path: '/vps/install', query: { server_id: row.id } })
+  router.replace({ path: '/vps/install', query: { ...route.query, server_id: row.id } })
 }
 
 function toggleProtocol(protocol: string) {
@@ -260,7 +263,7 @@ onMounted(load)
 
 <template>
   <section class="page install-wizard-page">
-    <PageHeader title="安装维护" description="为目标 VPS 准备 Sing-Box-Plus 安装、维护、验证和备份任务。">
+    <PageHeader title="网络服务维护" description="为目标服务器准备 Sing-Box-Plus 维护、验证、备份和安装任务。">
       <div class="vps-header-tools">
         <div class="vps-header-filter-group">
           <div class="input-with-icon vps-header-search">
@@ -283,7 +286,7 @@ onMounted(load)
 
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
     <div v-if="status" class="alert">{{ status }}</div>
-    <StateBlock v-if="loading && !rows.length" title="正在读取 VPS" description="正在加载可维护服务器和最近检查结果。" />
+    <StateBlock v-if="loading && !rows.length" title="正在读取服务器" description="正在加载可维护服务器和最近检查结果。" />
 
     <section class="panel wizard-command-bar" :class="{ 'wizard-command-warning': riskLevel !== 'low' }">
       <div class="wizard-command-target">
@@ -425,7 +428,7 @@ onMounted(load)
     <section class="panel plan-panel">
       <div class="panel-header">
         <h2 class="panel-title">变更任务</h2>
-        <RouterLink class="btn" to="/vps"><FolderOpen :size="16" />返回 VPS 管理</RouterLink>
+        <RouterLink class="btn" to="/vps"><FolderOpen :size="16" />返回服务器资产</RouterLink>
       </div>
       <div v-if="plan?.risk_items.length" class="alert alert-warning plan-risk-alert">
         <AlertTriangle :size="17" />

@@ -8,6 +8,7 @@ import psutil
 
 from app.core.config import settings
 from app.services.docker_service import docker_summary, list_containers
+from app.services.runner_service import RunnerResult
 
 
 def system_snapshot() -> dict[str, Any]:
@@ -62,6 +63,67 @@ def monitoring_payload(*, include_container_stats: bool = True) -> dict[str, Any
         "top_processes": process_rankings(),
         "alerts": build_alerts(containers),
     }
+
+
+def remote_monitoring_payload(probe: RunnerResult) -> dict[str, Any]:
+    values = _parse_probe_stdout(probe.stdout)
+    memory_total = _int_value(values.get("memory_mb")) * 1024 * 1024
+    memory_used = _int_value(values.get("used_mb")) * 1024 * 1024
+    disk_total = _int_value(values.get("disk_total_kb")) * 1024
+    disk_used = _int_value(values.get("disk_used_kb")) * 1024
+    return {
+        "system": {
+            "hostname": values.get("hostname") or "remote",
+            "os": values.get("os") or "Linux",
+            "arch": "",
+            "cpu_percent": 0,
+            "cpu_count": 0,
+            "load": [0, 0, 0],
+            "memory": {
+                "total": memory_total,
+                "used": memory_used,
+                "percent": _percent(memory_used, memory_total),
+            },
+            "disk": {
+                "total": disk_total,
+                "used": disk_used,
+                "percent": _percent(disk_used, disk_total),
+            },
+            "network": {"bytes_sent": 0, "bytes_recv": 0},
+            "boot_time": None,
+        },
+        "docker": {"containers": 0, "containers_running": 0, "images": 0, "volumes": 0, "networks": 0},
+        "temperatures": [],
+        "power": [],
+        "disks": [],
+        "services": [],
+        "top_containers": [],
+        "top_processes": [],
+        "alerts": [],
+    }
+
+
+def _parse_probe_stdout(stdout: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("hostname="):
+            values["hostname"] = line.split("=", 1)[1].strip()
+        elif line.startswith("os="):
+            values["os"] = line.split("=", 1)[1].strip()
+        elif line.startswith("memory_mb="):
+            for part in line.split():
+                if "=" in part:
+                    key, value = part.split("=", 1)
+                    values[key] = value
+        elif " " in line and line.endswith(" /"):
+            parts = line.split()
+            if len(parts) >= 5:
+                values["disk_total_kb"] = parts[1]
+                values["disk_used_kb"] = parts[2]
+    return values
 
 
 def process_rankings(limit: int = 8) -> list[dict[str, Any]]:
@@ -317,3 +379,16 @@ def _disk_status(state: str | None) -> str:
     if not state:
         return "unchecked"
     return "ok" if state.lower() in {"running", "live", "active"} else "warning"
+
+
+def _int_value(value: str | None) -> int:
+    try:
+        return int(float(str(value or 0)))
+    except ValueError:
+        return 0
+
+
+def _percent(used: int, total: int) -> int:
+    if total <= 0:
+        return 0
+    return round((used / total) * 100)

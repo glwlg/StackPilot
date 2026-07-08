@@ -6,17 +6,22 @@ import { Copy, Plug, PlugZap, RefreshCw, Trash2 } from 'lucide-vue-next'
 import '@xterm/xterm/css/xterm.css'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
+import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useTargetStore } from '@/stores/target'
+import { targetScopeParam } from '@/services/stackpilot'
 
 type ConnectionState = 'idle' | 'connecting' | 'connected' | 'disconnecting' | 'closed' | 'failed'
 type TerminalDisposable = { dispose: () => void }
 type TerminalMessage =
-  | { type: 'status'; status: 'connecting' | 'connected'; shell?: string; cwd?: string; user?: string; pid?: number }
+  | { type: 'status'; status: 'connecting' | 'connected'; shell?: string; cwd?: string; user?: string; pid?: number; target?: { id: number; name: string; host: string } }
   | { type: 'output'; data: string }
   | { type: 'error'; message: string }
   | { type: 'closed'; exit_code?: number | null }
+  | { type: 'risk_confirmation_required'; message: string; command: string }
 
 const auth = useAuthStore()
+const target = useTargetStore()
 const workdir = ref('')
 const error = ref('')
 const connectionState = ref<ConnectionState>('idle')
@@ -53,6 +58,8 @@ const statusKind = computed(() => {
 })
 const connectBlockedReason = computed(() => {
   if (auth.user?.role !== 'admin') return '需要管理员权限。'
+  if (!target.scope) return '请选择目标服务器。'
+  if (target.isMultiTarget) return '系统终端需要单台目标。'
   if (isBusy.value || isConnected.value) return '系统终端会话已打开。'
   return ''
 })
@@ -63,7 +70,7 @@ const shellLabel = computed(() => shell.value || 'zsh / bash / sh')
 const permissionWarning = computed(() =>
   executionUser.value
     ? `当前会话以 ${executionUser.value} 执行。请确认目标路径和命令影响。`
-    : '命令将以 StackPilot 服务进程权限执行；连接后会显示实际执行用户。',
+    : '连接后会显示实际执行用户。高风险命令需要通过确认流程执行。',
 )
 const activeWorkdirLabel = computed(() => cwd.value || connectionOptionsSummary.value)
 
@@ -95,7 +102,7 @@ async function connectTerminal() {
   cwd.value = ''
   executionUser.value = ''
   pid.value = null
-  writeLine('正在连接系统终端...')
+    writeLine('正在连接目标终端...')
   const ws = new WebSocket(buildTerminalUrl(token))
   socket.value = ws
   ws.onmessage = (event) => handleSocketMessage(event)
@@ -103,7 +110,7 @@ async function connectTerminal() {
     if (connectionState.value !== 'disconnecting') {
       connectionState.value = 'failed'
       clearSessionMetrics()
-      writeLine('系统终端连接失败，请刷新后重试。')
+      writeLine('目标终端连接失败，请刷新后重试。')
     }
   }
   ws.onclose = () => {
@@ -111,13 +118,13 @@ async function connectTerminal() {
     if (manualDisconnect) {
       connectionState.value = 'closed'
       clearSessionMetrics()
-      writeLine('系统终端已断开。')
+      writeLine('目标终端已断开。')
       return
     }
     if (connectionState.value === 'connecting' || connectionState.value === 'connected') {
       connectionState.value = 'closed'
       clearSessionMetrics()
-      writeLine('系统终端会话已关闭。')
+      writeLine('目标终端会话已关闭。')
     }
   }
 }
@@ -189,7 +196,7 @@ function ensureTerminal() {
   )
   terminal.value = instance
   fitTerminal()
-  writeLine('点击“连接终端”打开系统 shell。')
+  writeLine('点击“连接终端”打开目标 shell。')
 }
 
 function resetTerminal() {
@@ -224,7 +231,7 @@ function handleSocketMessage(event: MessageEvent<string>) {
       cwd.value = payload.cwd || ''
       executionUser.value = payload.user || ''
       pid.value = typeof payload.pid === 'number' ? payload.pid : null
-      writeLine(`已连接 ${shell.value || '系统 shell'}`)
+      writeLine(`已连接 ${payload.target?.name || target.targetLabel} · ${shell.value || 'shell'}`)
       focusTerminal()
     }
     return
@@ -240,11 +247,16 @@ function handleSocketMessage(event: MessageEvent<string>) {
     writeLine(payload.message)
     return
   }
+  if (payload.type === 'risk_confirmation_required') {
+    error.value = payload.message
+    writeLine(payload.message)
+    return
+  }
   if (payload.type === 'closed') {
     connectionState.value = 'closed'
     clearSessionMetrics()
     const codeText = typeof payload.exit_code === 'number' ? `，退出码 ${payload.exit_code}` : ''
-    writeLine(`系统终端会话已结束${codeText}。`)
+    writeLine(`目标终端会话已结束${codeText}。`)
   }
 }
 
@@ -255,6 +267,8 @@ function buildTerminalUrl(token: string) {
     rows: String(terminal.value?.rows || 30),
   })
   if (workdir.value.trim()) params.set('workdir', workdir.value.trim())
+  const targetScope = targetScopeParam(target.scope)
+  if (targetScope) params.set('target_scope', targetScope)
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   return `${protocol}//${window.location.host}/api/system/terminal?${params.toString()}`
 }
@@ -304,7 +318,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="page terminal-page">
-    <PageHeader title="系统终端" description="连接宿主机 shell，执行系统命令。">
+    <PageHeader title="系统终端" description="连接当前目标服务器，执行交互式命令。">
       <button class="btn" type="button" @click="refreshTerminal"><RefreshCw :size="17" />刷新</button>
     </PageHeader>
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
@@ -338,6 +352,7 @@ onBeforeUnmount(() => {
       <span class="mono text-ellipsis">{{ activeWorkdirLabel }}</span>
     </div>
 
+    <TargetCapabilityGate capability="ssh" single>
     <section class="panel terminal-panel">
       <div class="panel-header">
         <h2 class="panel-title">终端会话</h2>
@@ -378,5 +393,6 @@ onBeforeUnmount(() => {
         </details>
       </div>
     </section>
+    </TargetCapabilityGate>
   </section>
 </template>

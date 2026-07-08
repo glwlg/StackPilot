@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import getpass
 import os
+from dataclasses import dataclass
 from pathlib import Path
 import queue
 import select
@@ -14,9 +15,12 @@ import subprocess
 import threading
 from typing import Any
 
+import paramiko
 from fastapi import HTTPException, status
 
 from app.core.config import settings
+from app.models import Server, ServerCredential
+from app.services.runner_service import is_high_risk_command, is_local_server, open_pinned_ssh_client
 
 try:
     import fcntl
@@ -29,6 +33,49 @@ except ImportError:  # pragma: no cover - Windows runtime
 
 _active_sessions = 0
 _session_lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class TerminalInputDecision:
+    write_data: str = ""
+    blocked_command: str = ""
+
+
+class TerminalInputGuard:
+    def __init__(self, *, max_buffer: int = 4000) -> None:
+        self._buffer = ""
+        self._max_buffer = max(80, max_buffer)
+
+    def feed(self, data: str) -> list[TerminalInputDecision]:
+        decisions: list[TerminalInputDecision] = []
+        control_buffer: list[str] = []
+        for char in data:
+            if char in {"\x03", "\x04"}:
+                self._buffer = ""
+                control_buffer.append(char)
+                continue
+            if char in {"\b", "\x7f"}:
+                self._buffer = self._buffer[:-1]
+                continue
+            if char in {"\r", "\n"}:
+                if control_buffer:
+                    decisions.append(TerminalInputDecision(write_data="".join(control_buffer)))
+                    control_buffer = []
+                command = self._buffer.strip()
+                submitted = self._buffer + char
+                self._buffer = ""
+                if command and is_high_risk_command(command):
+                    decisions.append(TerminalInputDecision(blocked_command=command))
+                else:
+                    decisions.append(TerminalInputDecision(write_data=submitted))
+                continue
+            if char == "\x1b":
+                continue
+            if len(self._buffer) < self._max_buffer:
+                self._buffer += char
+        if control_buffer:
+            decisions.append(TerminalInputDecision(write_data="".join(control_buffer)))
+        return decisions
 
 
 class SystemTerminalSession:
@@ -161,6 +208,91 @@ class SystemTerminalSession:
         self._release_callback()
 
 
+class ParamikoTerminalSession:
+    def __init__(
+        self,
+        *,
+        client: paramiko.SSHClient,
+        channel: paramiko.Channel,
+        shell_label: str,
+        user: str,
+        release_callback: Any,
+    ) -> None:
+        self.client = client
+        self.channel = channel
+        self.shell = shell_label
+        self.user = user
+        self.command = [shell_label]
+        self.cwd = ""
+        self.output_queue: queue.Queue[bytes] = queue.Queue()
+        self.master_fd = None
+        self._release_callback = release_callback
+        self._released = False
+        self.closed = False
+
+    @property
+    def pid(self) -> int:
+        return 0
+
+    def read_output(self, size: int = 4096) -> bytes | None:
+        if self.closed:
+            return b""
+        try:
+            if self.channel.recv_ready():
+                return self.channel.recv(size)
+            if self.channel.recv_stderr_ready():
+                return self.channel.recv_stderr(size)
+            if self.channel.exit_status_ready():
+                self.closed = True
+                self._release_once()
+                return b""
+        except (OSError, paramiko.SSHException):
+            self.closed = True
+            self._release_once()
+            return b""
+        return None
+
+    def write_input(self, data: str) -> None:
+        if self.closed or not data:
+            return
+        try:
+            self.channel.send(data.encode("utf-8", errors="replace"))
+        except (OSError, paramiko.SSHException):
+            self.closed = True
+
+    def resize(self, cols: int, rows: int) -> None:
+        width = terminal_dimension(cols, 120, 20, 240)
+        height = terminal_dimension(rows, 30, 6, 80)
+        try:
+            self.channel.resize_pty(width=width, height=height)
+        except (OSError, paramiko.SSHException):
+            return
+
+    def exit_code(self) -> int | None:
+        if not self.channel.exit_status_ready():
+            return None
+        try:
+            return int(self.channel.recv_exit_status())
+        except (OSError, paramiko.SSHException):
+            return 1
+
+    def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            try:
+                self.channel.close()
+            except (OSError, paramiko.SSHException):
+                pass
+            self.client.close()
+        self._release_once()
+
+    def _release_once(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        self._release_callback()
+
+
 def open_system_terminal_session(*, cols: int = 120, rows: int = 30, workdir: str = "") -> SystemTerminalSession:
     _reserve_session()
     command = system_shell_command()
@@ -172,6 +304,41 @@ def open_system_terminal_session(*, cols: int = 120, rows: int = 30, workdir: st
             return _open_pipe_session(command, cwd, user=user, shell_label=shell_label)
         return _open_pty_session(command, cwd, user=user, shell_label=shell_label, cols=cols, rows=rows)
     except Exception:
+        _release_session()
+        raise
+
+
+def open_target_terminal_session(
+    server: Server,
+    *,
+    credential: ServerCredential | None = None,
+    private_key: str | None = None,
+    cols: int = 120,
+    rows: int = 30,
+    workdir: str = "",
+) -> SystemTerminalSession:
+    if is_local_server(server):
+        return open_system_terminal_session(cols=cols, rows=rows, workdir=workdir)
+    if credential is None or private_key is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="目标服务器未配置 SSH 私钥凭据")
+    _reserve_session()
+    shell_label = f"ssh {credential.username or server.ssh_user}@{server.host}"
+    client = None
+    try:
+        client = open_pinned_ssh_client(server, credential, private_key, timeout=12)
+        channel = client.invoke_shell(width=terminal_dimension(cols, 120, 20, 240), height=terminal_dimension(rows, 30, 6, 80))
+        if workdir.strip():
+            channel.send(f"cd {shlex.quote(workdir.strip())}\n")
+        return ParamikoTerminalSession(
+            client=client,
+            channel=channel,
+            user=credential.username or server.ssh_user,
+            shell_label=shell_label,
+            release_callback=_release_session,
+        )
+    except Exception:
+        if client is not None:
+            client.close()
         _release_session()
         raise
 
@@ -244,7 +411,15 @@ def terminal_dimension(value: Any, default: int, minimum: int, maximum: int) -> 
         return default
 
 
-def _open_pty_session(command: list[str], cwd: str, *, user: str, shell_label: str, cols: int, rows: int) -> SystemTerminalSession:
+def _open_pty_session(
+    command: list[str],
+    cwd: str,
+    *,
+    user: str,
+    shell_label: str,
+    cols: int,
+    rows: int,
+) -> SystemTerminalSession:
     if pty is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="当前运行环境不支持系统终端 PTY")
     master_fd, slave_fd = pty.openpty()
@@ -282,7 +457,13 @@ def _open_pty_session(command: list[str], cwd: str, *, user: str, shell_label: s
     return session
 
 
-def _open_pipe_session(command: list[str], cwd: str, *, user: str, shell_label: str) -> SystemTerminalSession:
+def _open_pipe_session(
+    command: list[str],
+    cwd: str,
+    *,
+    user: str,
+    shell_label: str,
+) -> SystemTerminalSession:
     try:
         process = subprocess.Popen(
             command,

@@ -1,12 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Archive, Copy, Download, File, Folder, FolderPlus, KeyRound, RefreshCw, Save, Search, Star, Trash2, Upload } from 'lucide-vue-next'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import ActionConfirmDialog from '@/components/shared/ActionConfirmDialog.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
+import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
+import { useRouteQueryState } from '@/composables/useRouteQueryState'
 import { formatBytes, formatDate } from '@/components/shared/Formatters'
 import { stackpilotApi } from '@/services/stackpilot'
 import { formatError } from '@/services/api'
+import { useTargetStore } from '@/stores/target'
+
+const target = useTargetStore()
 
 const listing = ref<any>(null)
 const currentPath = ref('')
@@ -28,6 +33,8 @@ const pendingAction = ref<'delete' | 'rename' | 'move' | 'copy' | 'archive' | 'e
 const modeInput = ref('0644')
 const loading = ref(false)
 
+useRouteQueryState('q', searchQuery, { defaultValue: '' })
+
 const pathParts = computed(() => (currentPath.value ? currentPath.value.split('/').filter(Boolean) : []))
 const serverRoot = computed(() => listing.value?.root || '/')
 const currentDisplayPath = computed(() => `/${currentPath.value || ''}`)
@@ -39,8 +46,13 @@ function joinPath(base: string, name: string) {
 async function load(path = currentPath.value) {
   loading.value = true
   error.value = ''
+  if (!target.scope) {
+    listing.value = null
+    loading.value = false
+    return
+  }
   try {
-    listing.value = await stackpilotApi.files(path)
+    listing.value = await stackpilotApi.files(path, target.scope)
     favorites.value = await stackpilotApi.fileFavorites()
     currentPath.value = listing.value.path || ''
   } catch (err) {
@@ -61,7 +73,7 @@ async function openEntry(entry: any) {
   error.value = ''
   status.value = ''
   try {
-    const data = await stackpilotApi.readFile(entry.path)
+    const data = await stackpilotApi.readFile(entry.path, target.scope)
     selectedPath.value = data.path
     content.value = data.content
   } catch (err) {
@@ -81,7 +93,7 @@ function selectEntry(entry: any) {
 async function loadPermissions(path: string) {
   error.value = ''
   try {
-    permissions.value = await stackpilotApi.filePermissions(path)
+    permissions.value = await stackpilotApi.filePermissions(path, target.scope)
     modeInput.value = `0${Number(permissions.value.mode).toString(8)}`
   } catch (err) {
     permissions.value = null
@@ -94,7 +106,7 @@ async function save() {
   error.value = ''
   status.value = ''
   try {
-    await stackpilotApi.writeFile({ path: selectedPath.value, content: content.value })
+    await stackpilotApi.writeFile({ path: selectedPath.value, content: content.value }, target.scope)
     status.value = '已保存'
     await load()
   } catch (err) {
@@ -107,7 +119,7 @@ async function createDirectory() {
   error.value = ''
   status.value = ''
   try {
-    await stackpilotApi.createDirectory(joinPath(currentPath.value, newDirName.value.trim()))
+    await stackpilotApi.createDirectory(joinPath(currentPath.value, newDirName.value.trim()), target.scope)
     status.value = '目录已创建'
     newDirName.value = ''
     await load()
@@ -123,7 +135,7 @@ async function uploadSelected(event: Event) {
   error.value = ''
   status.value = ''
   try {
-    await stackpilotApi.uploadFile(currentPath.value, file)
+    await stackpilotApi.uploadFile(currentPath.value, file, target.scope)
     status.value = '文件已上传'
     input.value = ''
     await load()
@@ -136,7 +148,7 @@ async function runSearch() {
   if (!searchQuery.value.trim()) return
   error.value = ''
   try {
-    const result = await stackpilotApi.searchFiles(searchQuery.value.trim(), currentPath.value)
+    const result = await stackpilotApi.searchFiles(searchQuery.value.trim(), currentPath.value, 100, target.scope)
     searchResults.value = result.matches || []
   } catch (err) {
     error.value = formatError(err)
@@ -148,13 +160,13 @@ async function confirmAction() {
   error.value = ''
   status.value = ''
   try {
-    if (pendingAction.value === 'delete') await stackpilotApi.deleteFile(selectedEntry.value.path)
-    if (pendingAction.value === 'rename') await stackpilotApi.renameFile(selectedEntry.value.path, renameName.value)
-    if (pendingAction.value === 'move') await stackpilotApi.moveFile(selectedEntry.value.path, transferDestination.value)
-    if (pendingAction.value === 'copy') await stackpilotApi.copyFile(selectedEntry.value.path, transferDestination.value)
-    if (pendingAction.value === 'archive') await stackpilotApi.archiveFile(selectedEntry.value.path)
-    if (pendingAction.value === 'extract') await stackpilotApi.extractFile(selectedEntry.value.path)
-    if (pendingAction.value === 'chmod') await stackpilotApi.chmodFile(selectedEntry.value.path, modeInput.value)
+    if (pendingAction.value === 'delete') await stackpilotApi.deleteFile(selectedEntry.value.path, target.scope)
+    if (pendingAction.value === 'rename') await stackpilotApi.renameFile(selectedEntry.value.path, renameName.value, target.scope)
+    if (pendingAction.value === 'move') await stackpilotApi.moveFile(selectedEntry.value.path, transferDestination.value, target.scope)
+    if (pendingAction.value === 'copy') await stackpilotApi.copyFile(selectedEntry.value.path, transferDestination.value, target.scope)
+    if (pendingAction.value === 'archive') await stackpilotApi.archiveFile(selectedEntry.value.path, target.scope)
+    if (pendingAction.value === 'extract') await stackpilotApi.extractFile(selectedEntry.value.path, target.scope)
+    if (pendingAction.value === 'chmod') await stackpilotApi.chmodFile(selectedEntry.value.path, modeInput.value, target.scope)
     status.value = '操作已完成'
     pendingAction.value = null
     selectedEntry.value = null
@@ -187,7 +199,7 @@ async function removeFavorite(id: number) {
 async function scanLargeFiles() {
   error.value = ''
   try {
-    const result = await stackpilotApi.largeFiles(currentPath.value, 10 * 1024 * 1024, 50)
+    const result = await stackpilotApi.largeFiles(currentPath.value, 10 * 1024 * 1024, 50, target.scope)
     largeResults.value = result.matches || []
   } catch (err) {
     error.value = formatError(err)
@@ -199,7 +211,7 @@ async function downloadEntry(entry = selectedEntry.value) {
   error.value = ''
   status.value = ''
   try {
-    await stackpilotApi.downloadFile(entry.path)
+    await stackpilotApi.downloadFile(entry.path, target.scope)
   } catch (err) {
     error.value = formatError(err)
   }
@@ -210,7 +222,16 @@ function parentPath() {
   return currentPath.value.split('/').slice(0, -1).join('/')
 }
 
-onMounted(() => load(''))
+watch(searchQuery, (value) => {
+  if (!value.trim()) searchResults.value = []
+})
+
+onMounted(async () => {
+  await load('')
+  if (searchQuery.value.trim()) await runSearch()
+})
+
+watch(() => target.scopeQuery, () => load(''))
 </script>
 
 <template>
@@ -221,6 +242,7 @@ onMounted(() => load(''))
     </PageHeader>
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
     <div v-if="status" class="alert">{{ status }}</div>
+    <TargetCapabilityGate capability="files" single>
     <div v-if="listing" class="alert">
       <strong>服务器根目录</strong>
       <span class="mono text-ellipsis">{{ serverRoot }}</span>
@@ -392,5 +414,6 @@ onMounted(() => load(''))
         <input v-model="modeInput" class="input mono" placeholder="0644" />
       </div>
     </ActionConfirmDialog>
+    </TargetCapabilityGate>
   </section>
 </template>

@@ -4,11 +4,14 @@ import { CheckCircle2, ClipboardCheck, Send, ShieldAlert } from 'lucide-vue-next
 import PageHeader from '@/components/shared/PageHeader.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
+import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
+import { useTargetStore } from '@/stores/target'
 import type { ChatOpsConfirmation, OperationStep } from '@/types'
 
-const message = ref('帮我检查 Docker 里有没有异常容器')
+const target = useTargetStore()
+const message = ref('检查当前目标资源压力')
 const history = ref<Array<{ role: 'user' | 'assistant'; content: string; confirmations?: ChatOpsConfirmation[] }>>([])
 const error = ref('')
 const sending = ref(false)
@@ -24,9 +27,9 @@ const lastRun = ref<{
   verification: string
 } | null>(null)
 const examples = [
-  '帮我检查 Docker 里有没有异常容器',
-  '检查当前服务器资源压力',
-  '重启容器 stackpilot-prod-app',
+  '检查当前目标资源压力',
+  '检查 SSH 连通性',
+  '查看 nginx 服务状态',
 ]
 
 async function send() {
@@ -35,9 +38,10 @@ async function send() {
   history.value.push({ role: 'user', content: text })
   message.value = ''
   error.value = ''
+  if (!target.scope) return
   sending.value = true
   try {
-    const result = await stackpilotApi.chatops(text)
+    const result = await stackpilotApi.chatops(text, target.scope)
     history.value.push({ role: 'assistant', content: result.answer, confirmations: result.confirmations })
     const confirmations = result.confirmations?.length || 0
     const abnormal = result.abnormal_containers?.length || 0
@@ -49,7 +53,7 @@ async function send() {
       confirmations,
       abnormal,
       steps: result.operation?.steps || [],
-      verification: confirmations ? '确认后会执行并验证容器状态' : abnormal ? `发现 ${abnormal} 个需关注容器` : '未发现异常容器或明显资源压力',
+      verification: confirmations ? '确认后进入任务执行' : result.batch ? `批量任务 ${result.batch.id}` : abnormal ? `发现 ${abnormal} 个需关注容器` : '检查已完成',
     }
   } catch (err) {
     error.value = formatError(err)
@@ -89,6 +93,7 @@ async function approveConfirmation(confirmation: ChatOpsConfirmation) {
   <section class="page">
     <PageHeader title="对话运维" description="通过对话触发低风险读取、分析和诊断。" />
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
+    <TargetCapabilityGate capability="ssh">
     <section class="panel command-center">
       <div class="panel-header">
         <h2 class="panel-title">运维命令中心</h2>
@@ -186,5 +191,6 @@ async function approveConfirmation(confirmation: ChatOpsConfirmation) {
         </button>
       </div>
     </section>
+    </TargetCapabilityGate>
   </section>
 </template>

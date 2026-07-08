@@ -986,7 +986,6 @@ def compose_project_update_plan(project_name: str) -> dict[str, Any]:
     readable_file = next((item for item in config_files if item["readable"]), None)
     if readable_file is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到 Compose 配置")
-    path = Path(str(readable_file["container_path"]))
     client = get_docker_client()
     containers = client.containers.list(all=True, filters={"label": f"com.docker.compose.project={project_name}"})
     if not containers:
@@ -1005,21 +1004,22 @@ def compose_project_update_plan(project_name: str) -> dict[str, Any]:
     return {
         "project": project_name,
         "editable": bool(readable_file["editable"]),
-        "executable": False,
+        "executable": True,
         "config_path": str(readable_file["path"]),
         "config_files": config_files,
         "backup_required": True,
-        "steps": ["读取 Compose 配置", "识别项目服务", "确认备份与服务影响", "通过发布流程执行更新"],
-        "risk_notice": "项目更新会影响运行容器，需要确认备份、停机窗口和回滚路径后执行。",
+        "steps": ["读取 Compose 配置", "识别项目服务", "保存配置变更", "发布项目服务"],
+        "risk_notice": "发布会启动或更新项目服务，请确认备份、服务影响和回滚窗口后执行。",
         "services": services,
     }
 
 
-def compose_project_update(project_name: str) -> dict[str, Any]:
-    raise HTTPException(
-        status_code=status.HTTP_409_CONFLICT,
-        detail="Compose 项目更新暂未开放：请通过发布流程执行，并在操作前确认配置备份、服务影响、停机窗口和回滚路径。",
-    )
+def compose_project_update(project_name: str, config_path: str | None = None) -> dict[str, Any]:
+    result = compose_project_action(project_name, "up", config_path)
+    return {
+        **result,
+        "published": True,
+    }
 
 
 def compose_project_impact(project_name: str) -> dict[str, Any]:
@@ -1270,6 +1270,14 @@ def remove_compose_project(project_name: str, delete_manifest: bool = False) -> 
         "output": output,
         "data_removed": False,
     }
+
+
+def hide_compose_project_from_catalog(project_name: str) -> None:
+    project_name = _normalize_compose_project_name(project_name)
+    if not project_name:
+        return
+    config_files = _compose_config_files_without_not_found(project_name)
+    _forget_compose_project(project_name, hide=True, config_files=config_files)
 
 
 def _normalize_compose_project_action(action: str) -> str:

@@ -17,9 +17,13 @@ async def create_task(
     source: str,
     risk_level: str,
     plan: list[dict[str, Any]],
+    server_id: int | None = None,
+    batch_id: int | None = None,
     status: str = "queued",
 ) -> OpsTask:
     task = OpsTask(
+        server_id=server_id or 1,
+        batch_id=batch_id,
         title=title,
         task_type=task_type,
         source=source,

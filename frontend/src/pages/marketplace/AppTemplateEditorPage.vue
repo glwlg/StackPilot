@@ -16,7 +16,6 @@ const form = ref({
   version: 'latest',
   default_port: 32120,
   container_port: 80,
-  risk_level: 'medium',
   capabilities: '',
   volumes: '/data',
 })
@@ -36,6 +35,7 @@ async function save() {
   try {
     await stackpilotApi.createAppTemplate({
       ...form.value,
+      risk_level: 'medium',
       capabilities: lines(form.value.capabilities),
       volumes: lines(form.value.volumes),
     })
@@ -67,14 +67,6 @@ async function save() {
           <div class="field">
             <label>分类</label>
             <input v-model="form.category" class="input" />
-          </div>
-          <div class="field">
-            <label>风险等级</label>
-            <select v-model="form.risk_level" class="select">
-              <option value="low">低</option>
-              <option value="medium">中</option>
-              <option value="high">高</option>
-            </select>
           </div>
           <div class="field">
             <label>镜像</label>

@@ -2147,6 +2147,9 @@
       "volumes": [
         "/config"
       ],
+      "environment": {
+        "APP_KEY": "$STACKPILOT_GENERATE_LARAVEL_APP_KEY"
+      },
       "install_enabled": true
     },
     {

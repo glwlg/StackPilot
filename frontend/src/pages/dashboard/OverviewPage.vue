@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Activity, AlertTriangle, Boxes, Container, RefreshCw } from 'lucide-vue-next'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import MetricCard from '@/components/shared/MetricCard.vue'
@@ -8,7 +8,9 @@ import StateBlock from '@/components/shared/StateBlock.vue'
 import { stackpilotApi } from '@/services/stackpilot'
 import { formatDate } from '@/components/shared/Formatters'
 import { formatError } from '@/services/api'
+import { useTargetStore } from '@/stores/target'
 
+const target = useTargetStore()
 const data = ref<any>(null)
 const error = ref('')
 const loading = ref(false)
@@ -36,7 +38,7 @@ const commandLinks = computed(() => [
   {
     to: '/system/terminal',
     title: '系统终端',
-    detail: '打开宿主机 shell 处理系统命令',
+    detail: '打开当前目标 shell 处理系统命令',
     status: 'info',
     label: '管理员',
   },
@@ -59,8 +61,13 @@ const commandLinks = computed(() => [
 async function load() {
   loading.value = true
   error.value = ''
+  if (!target.scope) {
+    data.value = null
+    loading.value = false
+    return
+  }
   try {
-    data.value = await stackpilotApi.overview()
+    data.value = await stackpilotApi.overview(target.scope)
     lastLoadedAt.value = Date.now()
   } catch (err) {
     error.value = formatError(err)
@@ -70,11 +77,12 @@ async function load() {
 }
 
 onMounted(load)
+watch(() => target.scopeQuery, load)
 </script>
 
 <template>
   <section class="page">
-    <PageHeader title="总览" description="查看本机服务器、Docker 和应用实例状态。">
+    <PageHeader title="总览" description="查看当前目标范围内的服务器、能力和任务状态。">
       <span v-if="lastLoadedAt" class="muted">采集 {{ formatDate(lastLoadedAt) }}</span>
       <button class="btn" type="button" @click="load" :disabled="loading">
         <RefreshCw :size="17" />
@@ -83,6 +91,10 @@ onMounted(load)
     </PageHeader>
 
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
+    <div class="alert">
+      <strong>当前目标</strong>
+      <span>{{ target.targetLabel }}</span>
+    </div>
     <StateBlock v-if="loading && !data" title="正在读取总览" description="正在采集服务器、Docker 和应用实例状态。" />
     <StateBlock v-if="!loading && !data && !error" title="暂无总览数据" description="当前没有可展示的服务器状态。">
       <button class="btn" @click="load"><RefreshCw :size="17" />刷新</button>
@@ -125,7 +137,7 @@ onMounted(load)
     <div v-if="data" class="grid-two">
       <section class="panel">
         <div class="panel-header">
-          <h2 class="panel-title">本机服务器</h2>
+          <h2 class="panel-title">当前服务器</h2>
           <StatusBadge status="running" label="在线" />
         </div>
         <div class="panel-body">

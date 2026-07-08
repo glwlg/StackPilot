@@ -6,6 +6,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocketState
 
 from app.core.websocket_auth import authenticate_websocket_admin
+from app.core.database import SessionLocal
+from app.services.credential_service import get_server_credential, read_server_private_key
+from app.services.runner_service import is_local_server
+from app.services.target_service import resolve_target_scope
 from app.services import system_terminal_service
 
 websocket_router = APIRouter(prefix="/system", tags=["system"])
@@ -20,12 +24,28 @@ async def system_terminal(websocket: WebSocket):
     cols = system_terminal_service.terminal_dimension(websocket.query_params.get("cols"), 120, 20, 240)
     rows = system_terminal_service.terminal_dimension(websocket.query_params.get("rows"), 30, 6, 80)
     workdir = str(websocket.query_params.get("workdir") or "")[:800]
+    target_scope = str(websocket.query_params.get("target_scope") or "").strip()
+    server_id_text = str(websocket.query_params.get("server_id") or "").strip()
+    server_id = int(server_id_text) if server_id_text.isdigit() else None
     session: system_terminal_service.SystemTerminalSession | None = None
     output_task: asyncio.Task[None] | None = None
     try:
         await websocket.send_json({"type": "status", "status": "connecting"})
+        if not target_scope and server_id is None:
+            raise HTTPException(status_code=400, detail="请选择单台目标服务器")
+        async with SessionLocal() as db:
+            resolution = await resolve_target_scope(db, target_scope or None, server_id=server_id, allow_multi=False)
+            target = resolution.servers[0]
+            credential = None
+            private_key = None
+            if not is_local_server(target):
+                credential = await get_server_credential(db, target.id)
+                private_key = await read_server_private_key(db, target.id)
         session = await run_in_threadpool(
-            system_terminal_service.open_system_terminal_session,
+            system_terminal_service.open_target_terminal_session,
+            target,
+            credential=credential,
+            private_key=private_key,
             cols=cols,
             rows=rows,
             workdir=workdir,
@@ -34,6 +54,7 @@ async def system_terminal(websocket: WebSocket):
             {
                 "type": "status",
                 "status": "connected",
+                "target": {"id": target.id, "name": target.name, "host": target.host},
                 "shell": session.shell,
                 "cwd": session.cwd,
                 "user": session.user,
@@ -61,13 +82,25 @@ async def _receive_system_terminal_input(
     websocket: WebSocket,
     session: system_terminal_service.SystemTerminalSession,
 ) -> None:
+    input_guard = system_terminal_service.TerminalInputGuard()
     while True:
         payload = await websocket.receive_json()
         message_type = str(payload.get("type") or "")
         if message_type == "input":
             data = str(payload.get("data") or "")
             if len(data) <= 8192:
-                await run_in_threadpool(session.write_input, data)
+                for decision in input_guard.feed(data):
+                    if decision.blocked_command:
+                        await websocket.send_json(
+                            {
+                                "type": "risk_confirmation_required",
+                                "message": "高风险命令需要通过批量任务确认后执行。",
+                                "command": decision.blocked_command,
+                            }
+                        )
+                        continue
+                    if decision.write_data:
+                        await run_in_threadpool(session.write_input, decision.write_data)
         elif message_type == "resize":
             cols = system_terminal_service.terminal_dimension(_payload_text(payload.get("cols")), 120, 20, 240)
             rows = system_terminal_service.terminal_dimension(_payload_text(payload.get("rows")), 30, 6, 80)

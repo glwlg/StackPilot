@@ -1,23 +1,62 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { Download, Layers, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
-import PageHeader from '@/components/shared/PageHeader.vue'
-import MetricCard from '@/components/shared/MetricCard.vue'
-import StatusBadge from '@/components/shared/StatusBadge.vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import {
+  Activity,
+  Box,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  Gauge,
+  Layers,
+  Package,
+  PackageCheck,
+  PackageSearch,
+  PlayCircle,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-vue-next'
+import AppInstallDialog from '@/components/marketplace/AppInstallDialog.vue'
+import BrandLogo from '@/components/marketplace/BrandLogo.vue'
 import ActionConfirmDialog from '@/components/shared/ActionConfirmDialog.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
-import { riskText } from '@/components/shared/Formatters'
+import { useRouteQueryState } from '@/composables/useRouteQueryState'
 import { stackpilotApi } from '@/services/stackpilot'
 import { formatError } from '@/services/api'
-import type { AppInstance, AppTemplate } from '@/types'
+import { useTargetStore } from '@/stores/target'
+import type { AppInstance, AppTemplate, OperationRecord, OperationStep } from '@/types'
 
+const route = useRoute()
+const router = useRouter()
+const target = useTargetStore()
 const apps = ref<AppTemplate[]>([])
 const instances = ref<AppInstance[]>([])
+const operations = ref<OperationRecord[]>([])
 const error = ref('')
 const query = ref('')
 const category = ref('all')
+const sortKey = ref('default')
 const loading = ref(false)
 const deleting = ref<AppTemplate | null>(null)
+const installingApp = ref<AppTemplate | null>(null)
+const pageSize = ref(10)
+const currentPage = ref(1)
+const categoryTabScroller = ref<HTMLElement | null>(null)
+const sessionOperationIds = new Set<string>()
+let operationRefreshTimer: number | undefined
+
+const sortOptions = [
+  { value: 'default', label: '默认排序' },
+  { value: 'installed', label: '已安装优先' },
+  { value: 'name', label: '名称排序' },
+]
+
+useRouteQueryState('q', query, { defaultValue: '' })
+useRouteQueryState('sort', sortKey, { defaultValue: 'default', allowedValues: ['default', 'installed', 'name'] })
 
 function isInstallable(app: AppTemplate) {
   return app.install_enabled === true
@@ -25,39 +64,154 @@ function isInstallable(app: AppTemplate) {
 
 const filteredApps = computed(() => {
   const needle = query.value.trim().toLowerCase()
-  return apps.value.filter((app) => {
+  const rows = apps.value.filter((app) => {
     const matchesCategory = category.value === 'all' || app.category === category.value
     const matchesQuery =
       !needle || [app.name, app.key, app.category, app.description, app.image, app.version, ...app.capabilities].some((item) => item.toLowerCase().includes(needle))
     return matchesCategory && matchesQuery
   })
+  return rows.sort((left, right) => {
+    if (sortKey.value === 'installed') return Number(installed(right)) - Number(installed(left)) || left.name.localeCompare(right.name)
+    if (sortKey.value === 'name') return left.name.localeCompare(right.name)
+    return 0
+  })
 })
 
 const categories = computed(() => Array.from(new Set(apps.value.map((app) => app.category))).sort())
+
+const categoryTabs = computed(() => ['all', ...categories.value])
+
+const totalPages = computed(() => Math.max(1, Math.ceil(filteredApps.value.length / pageSize.value)))
+
+const pageStart = computed(() => (filteredApps.value.length ? (currentPage.value - 1) * pageSize.value + 1 : 0))
+
+const pageEnd = computed(() => Math.min(currentPage.value * pageSize.value, filteredApps.value.length))
+
+const pagedApps = computed(() => {
+  const start = (currentPage.value - 1) * pageSize.value
+  return filteredApps.value.slice(start, start + pageSize.value)
+})
 
 const metrics = computed(() => ({
   total: apps.value.length,
   installable: apps.value.filter(isInstallable).length,
   installed: apps.value.filter((app) => installed(app)).length,
   custom: apps.value.filter((app) => app.custom).length,
+  running: instances.value.filter((instance) => instance.status === 'running' || instance.container?.state === 'running').length,
 }))
 
-const recommendedApps = computed(() => filteredApps.value.filter(isInstallable).slice(0, 3))
+const recommendedApps = computed(() => filteredApps.value.filter((app) => isInstallable(app) && !installed(app)).slice(0, 4))
 
 const installedTemplates = computed(() => apps.value.filter((app) => installed(app)))
+
+const visibleInstalledTemplates = computed(() => installedTemplates.value.slice(0, 6))
+
+type QueueItem = {
+  key: string
+  name: string
+  action: string
+  statusLabel: string
+  progress: number
+  detail: string
+  stateClass: string
+  sortTime: number
+  sortPriority: number
+}
+
+const installQueue = computed<QueueItem[]>(() =>
+  operations.value
+    .map((operation) => ({
+      key: String(operation.id),
+      name: operation.title,
+      action: operationTypeLabel(operation.task_type),
+      statusLabel: operationStatusLabel(operation.status),
+      progress: operationProgress(operation),
+      detail: operationDetail(operation),
+      stateClass: `status-${operation.status || 'unknown'}`,
+      sortTime: operationTimestamp(operation),
+      sortPriority: operationPriority(operation.status),
+    }))
+    .sort((left, right) => left.sortPriority - right.sortPriority || right.sortTime - left.sortTime)
+    .slice(0, 6),
+)
 
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [templates, appInstances] = await Promise.all([stackpilotApi.appTemplates(), stackpilotApi.appInstances()])
+    const [templates, appInstances, appOperationRows] = await Promise.all([stackpilotApi.appTemplates(), stackpilotApi.appInstances(), stackpilotApi.appOperations()])
     apps.value = templates
     instances.value = appInstances
+    syncActiveOperations(appOperationRows)
   } catch (err) {
     error.value = formatError(err)
   } finally {
     loading.value = false
   }
+}
+
+async function refreshMarketplaceData() {
+  const [templates, appInstances] = await Promise.all([stackpilotApi.appTemplates(), stackpilotApi.appInstances()])
+  apps.value = templates
+  instances.value = appInstances
+}
+
+function operationId(operation: OperationRecord) {
+  return String(operation.id)
+}
+
+function isActiveOperation(operation: OperationRecord) {
+  return operation.status === 'queued' || operation.status === 'running'
+}
+
+function isTerminalOperation(operation: OperationRecord) {
+  return ['success', 'failed', 'cancelled', 'canceled'].includes(operation.status)
+}
+
+function sortOperationRows(rows: OperationRecord[]) {
+  return rows.sort((left, right) => operationPriority(left.status) - operationPriority(right.status) || operationTimestamp(right) - operationTimestamp(left))
+}
+
+function setOperationRows(rows: OperationRecord[]) {
+  const unique = new Map<string, OperationRecord>()
+  for (const row of rows) {
+    const id = operationId(row)
+    if (isActiveOperation(row) || (sessionOperationIds.has(id) && isTerminalOperation(row))) unique.set(id, row)
+  }
+  operations.value = sortOperationRows(Array.from(unique.values())).slice(0, 6)
+}
+
+function upsertOperation(operation: OperationRecord) {
+  sessionOperationIds.add(operationId(operation))
+  setOperationRows([...operations.value.filter((row) => row.id !== operation.id), operation])
+}
+
+function syncActiveOperations(activeRows: OperationRecord[], completedRows: OperationRecord[] = []) {
+  for (const row of [...activeRows, ...completedRows]) sessionOperationIds.add(operationId(row))
+  const activeIds = new Set(activeRows.map(operationId))
+  const stickyCompleted = operations.value.filter((row) => !activeIds.has(operationId(row)) && sessionOperationIds.has(operationId(row)) && isTerminalOperation(row))
+  setOperationRows([...activeRows, ...completedRows, ...stickyCompleted])
+}
+
+async function refreshOperations() {
+  const previousActive = operations.value.filter(isActiveOperation)
+  const activeRows = await stackpilotApi.appOperations()
+  const activeIds = new Set(activeRows.map(operationId))
+  const missingRows = previousActive.filter((row) => !activeIds.has(operationId(row)))
+  const completedRows = (
+    await Promise.all(
+      missingRows.map((row) =>
+        stackpilotApi.appOperation(row.id).catch(() => null),
+      ),
+    )
+  ).filter((row): row is OperationRecord => Boolean(row))
+  syncActiveOperations(activeRows, completedRows)
+  if (completedRows.some(isTerminalOperation)) await refreshMarketplaceData()
+}
+
+async function handleOperationFinished(operation: OperationRecord) {
+  upsertOperation(operation)
+  await refreshMarketplaceData()
 }
 
 function installed(app: AppTemplate) {
@@ -78,6 +232,137 @@ function portText(app: AppTemplate) {
   return `端口 ${app.default_port}:${app.container_port}`
 }
 
+function shortPortText(app: AppTemplate) {
+  if (!app.default_port) return '--'
+  return String(app.default_port)
+}
+
+function instanceStatusLabel(app: AppTemplate) {
+  const instance = installedInstance(app)
+  if (!instance) return ''
+  if (instance.status === 'running' || instance.container?.state === 'running') return '运行中'
+  if (instance.status === 'exited' || instance.container?.state === 'exited') return '已停止'
+  return instance.status || '已登记'
+}
+
+function categoryLabel(value: string) {
+  return value === 'all' ? '全部' : value
+}
+
+function selectCategory(value: string) {
+  category.value = value
+  currentPage.value = 1
+  keepActiveCategoryVisible('smooth')
+}
+
+function keepActiveCategoryVisible(behavior: ScrollBehavior = 'auto') {
+  void nextTick(() => {
+    window.requestAnimationFrame(() => {
+      const activeTab = categoryTabScroller.value?.querySelector<HTMLButtonElement>('.category-tab.active')
+      activeTab?.scrollIntoView({ behavior, inline: 'center', block: 'nearest' })
+    })
+  })
+}
+
+function scrollCategoryTabs(direction: -1 | 1) {
+  const scroller = categoryTabScroller.value
+  if (!scroller) return
+  scroller.scrollBy({ left: direction * Math.max(240, scroller.clientWidth * 0.72), behavior: 'smooth' })
+}
+
+function changePage(direction: -1 | 1) {
+  currentPage.value = Math.min(totalPages.value, Math.max(1, currentPage.value + direction))
+}
+
+async function requestInstall(app: AppTemplate) {
+  if (!isInstallable(app) || installed(app)) return
+  installingApp.value = app
+  await router.replace({ path: '/marketplace', query: { ...route.query, install: app.key } })
+}
+
+async function closeInstallDialog() {
+  installingApp.value = null
+  if (!route.query.install) return
+  const query = { ...route.query }
+  delete query.install
+  await router.replace({ path: '/marketplace', query })
+}
+
+function operationTypeLabel(value?: string) {
+  if (value === 'app_install') return '安装'
+  if (value === 'app_update') return '更新'
+  if (value === 'app_uninstall') return '卸载'
+  return '操作'
+}
+
+function operationStatusLabel(value?: string) {
+  if (value === 'queued') return '排队中'
+  if (value === 'running') return '进行中'
+  if (value === 'success') return '已完成'
+  if (value === 'failed') return '失败'
+  if (value === 'cancelled' || value === 'canceled') return '已取消'
+  return value || '未知'
+}
+
+function operationPriority(value?: string) {
+  if (value === 'queued' || value === 'running') return 0
+  if (value === 'failed') return 1
+  if (value === 'success') return 2
+  return 3
+}
+
+function operationTimestamp(operation: OperationRecord) {
+  return Date.parse(operation.updated_at || operation.created_at || '') || 0
+}
+
+function isStepDone(step: OperationStep) {
+  return step.status === 'done' || step.status === 'success'
+}
+
+function operationProgress(operation: OperationRecord) {
+  if (operation.status === 'success') return 100
+  if (operation.status === 'queued') return 0
+  const plan = operation.plan || []
+  const steps = operation.steps || []
+  const total = Math.max(plan.length, steps.length, 1)
+  const reached = Math.max(plan.filter(isStepDone).length, steps.filter((step) => isStepDone(step) || step.status === 'failed').length)
+  return Math.min(100, Math.round((reached / total) * 100))
+}
+
+function operationDetail(operation: OperationRecord) {
+  const steps = operation.steps || []
+  const plan = operation.plan || []
+  const failed = [...steps].reverse().find((step) => step.status === 'failed')
+  if (failed) return failed.label
+  const latest = [...steps].reverse().find((step) => step.label)
+  if (latest) return latest.label
+  const next = plan.find((step) => !isStepDone(step))
+  return next?.label || ''
+}
+
+watch([query, category, sortKey, pageSize], () => {
+  currentPage.value = 1
+})
+
+watch([category, categoryTabs], () => {
+  keepActiveCategoryVisible()
+})
+
+watch(totalPages, (value) => {
+  if (currentPage.value > value) currentPage.value = value
+})
+
+watch(
+  [apps, () => route.query.install],
+  ([rows, installKey]) => {
+    const key = typeof installKey === 'string' ? installKey : ''
+    if (!key) return
+    const next = rows.find((app) => app.key === key)
+    if (next) installingApp.value = next
+  },
+  { immediate: true },
+)
+
 async function deleteTemplate() {
   if (!deleting.value) return
   error.value = ''
@@ -90,105 +375,201 @@ async function deleteTemplate() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  operationRefreshTimer = window.setInterval(() => {
+    refreshOperations().catch((err) => {
+      error.value = formatError(err)
+    })
+  }, 2200)
+})
+
+onUnmounted(() => {
+  if (operationRefreshTimer) window.clearInterval(operationRefreshTimer)
+})
 </script>
 
 <template>
-  <section class="page">
-    <PageHeader title="应用市场" description="安装和管理常见自托管应用。">
-      <input v-model="query" class="input" style="width: 240px" placeholder="搜索应用" />
-      <select v-model="category" class="select" style="width: 150px">
-        <option value="all">全部分类</option>
-        <option v-for="item in categories" :key="item" :value="item">{{ item }}</option>
-      </select>
-      <RouterLink class="btn" to="/marketplace/templates/new"><Plus :size="17" />自定义模板</RouterLink>
-      <button class="btn" :disabled="loading" @click="load"><RefreshCw :size="17" />刷新</button>
-    </PageHeader>
-    <div v-if="error" class="alert alert-danger">{{ error }}</div>
-    <StateBlock v-if="loading && !apps.length" title="正在读取应用市场" description="正在加载模板、安装状态和实例登记。" />
-    <div v-if="apps.length" class="metric-grid metric-grid-compact">
-      <MetricCard label="应用" :value="metrics.total" note="模板数量" />
-      <MetricCard label="可安装" :value="metrics.installable" note="当前开放" tone="black" />
-      <MetricCard label="已安装" :value="metrics.installed" note="实例登记" tone="orange" />
-      <MetricCard label="自定义" :value="metrics.custom" note="本地模板" />
-    </div>
-    <section v-if="recommendedApps.length" class="panel">
-      <div class="panel-header">
-        <h2 class="panel-title">推荐应用</h2>
-        <RouterLink class="btn" to="/marketplace/instances">应用实例</RouterLink>
+  <section class="page marketplace-page marketplace-launchpad">
+    <header class="marketplace-topbar">
+      <div class="marketplace-brandline">
+        <span class="marketplace-brandmark"><PackageCheck :size="24" /></span>
+        <h1>应用市场</h1>
       </div>
-      <div class="catalog-grid catalog-grid-featured">
-        <article v-for="app in recommendedApps" :key="app.key" class="app-card">
-          <div class="app-card-head">
-            <div class="app-icon">{{ app.name.slice(0, 1) }}</div>
-            <div class="stack-xs min-w-0">
-              <h3 class="text-ellipsis">{{ app.name }}</h3>
-              <span class="muted">{{ app.category }} · {{ app.version }}</span>
-            </div>
-            <StatusBadge :status="installed(app) ? 'running' : 'available'" :label="installed(app) ? '已安装' : '可安装'" />
-          </div>
-          <p class="line-clamp">{{ app.description }}</p>
-          <div class="app-card-foot">
-            <span class="chip mono">{{ portText(app) }}</span>
-            <StatusBadge :status="app.risk_level" :label="`${riskText(app.risk_level)}风险`" />
-            <a v-if="instanceUrl(app)" class="btn" :href="instanceUrl(app)" target="_blank" rel="noreferrer">打开</a>
-            <RouterLink v-if="installed(app)" class="btn" to="/marketplace/instances">实例详情</RouterLink>
-            <RouterLink v-else class="btn btn-primary" :to="`/marketplace/install/${app.key}`">
-              <Download :size="17" />
-              安装
-            </RouterLink>
-          </div>
-        </article>
+      <div class="marketplace-commandbar">
+        <label class="marketplace-search" aria-label="搜索应用">
+          <Search :size="18" />
+          <input v-model="query" aria-label="搜索应用" placeholder="搜索应用名称、功能或关键词" />
+        </label>
+        <button class="marketplace-refresh" :disabled="loading" type="button" @click="load"><RefreshCw :size="18" />刷新</button>
       </div>
-    </section>
-    <section class="panel">
-      <div class="panel-header">
-        <h2 class="panel-title">应用清单</h2>
-        <span class="muted">{{ filteredApps.length }} / {{ apps.length }}</span>
-      </div>
-      <div v-if="filteredApps.length" class="catalog-grid">
-        <article v-for="app in filteredApps" :key="app.key" class="app-card">
-          <div class="app-card-head">
-            <div class="app-icon">{{ app.name.slice(0, 1) }}</div>
-            <div class="stack-xs min-w-0">
-              <h3 class="text-ellipsis">{{ app.name }}</h3>
-              <span class="muted">{{ app.category }} · {{ app.version }}</span>
-            </div>
-            <StatusBadge :status="installed(app) ? 'running' : isInstallable(app) ? 'available' : 'unchecked'" :label="installed(app) ? '已安装' : isInstallable(app) ? '可安装' : '未开放'" />
-          </div>
-          <p>{{ app.description }}</p>
-          <div class="chip-list">
-            <span class="chip mono">{{ portText(app) }}</span>
-            <span v-for="capability in app.capabilities" :key="`${app.key}:${capability}`" class="chip">{{ capability }}</span>
-          </div>
-          <div class="app-card-foot">
-            <StatusBadge :status="app.risk_level" :label="`${riskText(app.risk_level)}风险`" />
-            <a v-if="instanceUrl(app)" class="btn" :href="instanceUrl(app)" target="_blank" rel="noreferrer">打开</a>
-            <RouterLink v-if="installed(app)" class="btn" to="/marketplace/instances">实例详情</RouterLink>
-            <RouterLink v-else-if="isInstallable(app)" class="btn btn-primary" :to="`/marketplace/install/${app.key}`">
-              <Download :size="17" />
-              安装
-            </RouterLink>
-            <button v-if="app.custom" class="btn btn-ghost-danger" type="button" @click="deleting = app"><Trash2 :size="16" />删除模板</button>
-          </div>
-        </article>
-      </div>
-      <StateBlock v-if="!loading && !apps.length && !error" title="暂无应用模板" description="当前没有可安装模板。可以创建自定义模板。" :icon="Layers">
-        <RouterLink class="btn" to="/marketplace/templates/new">自定义模板</RouterLink>
-      </StateBlock>
-      <StateBlock v-else-if="apps.length && !filteredApps.length" title="没有匹配的应用" description="调整搜索关键词或分类后再试。" />
-    </section>
-    <section v-if="installedTemplates.length" class="panel">
-      <div class="panel-header">
-        <h2 class="panel-title">已安装应用</h2>
-        <RouterLink class="btn" to="/marketplace/instances">查看实例</RouterLink>
-      </div>
-      <div class="panel-body">
-        <div class="chip-list">
-          <RouterLink v-for="app in installedTemplates" :key="app.key" class="chip" to="/marketplace/instances">{{ app.name }}</RouterLink>
+    </header>
+
+    <div class="marketplace-body">
+      <div class="marketplace-maincolumn">
+        <div v-if="error" class="alert alert-danger">{{ error }}</div>
+        <div class="alert">
+          <strong>安装目标</strong>
+          <span>{{ target.targetLabel }}</span>
         </div>
+        <StateBlock v-if="loading && !apps.length" title="正在读取应用市场" description="正在加载模板、安装状态和实例登记。" />
+
+        <section v-if="recommendedApps.length" class="marketplace-block">
+          <div class="marketplace-block-title">
+            <span><PlayCircle :size="18" />推荐安装</span>
+            <RouterLink class="marketplace-subtle-link" to="/marketplace/templates/new"><Plus :size="16" />自定义模板</RouterLink>
+          </div>
+          <div class="recommended-rail">
+            <article v-for="app in recommendedApps" :key="app.key" class="recommended-card">
+              <div class="recommended-main">
+                <BrandLogo :app-key="app.key" :app-name="app.name" size="large" />
+                <div class="recommended-copy">
+                  <h2>{{ app.name }}</h2>
+                  <p>{{ app.category }}</p>
+                </div>
+              </div>
+              <div class="recommended-meta">
+                <span class="port-pill">{{ shortPortText(app) }}</span>
+              </div>
+              <button class="marketplace-action marketplace-action-dark" type="button" @click="requestInstall(app)">安装</button>
+            </article>
+          </div>
+        </section>
+
+        <section class="catalog-surface">
+          <div class="catalog-head">
+            <div>
+              <h2>全部应用</h2>
+              <p>{{ filteredApps.length }} / {{ apps.length }} 个应用</p>
+            </div>
+            <select v-model="sortKey" class="sort-select" aria-label="排序方式">
+              <option v-for="item in sortOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
+            </select>
+          </div>
+          <div v-if="apps.length" class="category-tabs-wrap" :class="{ 'has-overflow': categoryTabs.length > 6 }">
+            <button class="category-scroll-btn" type="button" aria-label="上一组分类" @click="scrollCategoryTabs(-1)"><ChevronLeft :size="18" /></button>
+            <div ref="categoryTabScroller" class="category-tabs" aria-label="应用分类">
+              <button v-for="item in categoryTabs" :key="item" class="category-tab" :class="{ active: category === item }" type="button" @click="selectCategory(item)">
+                {{ categoryLabel(item) }}
+              </button>
+            </div>
+            <button class="category-scroll-btn" type="button" aria-label="下一组分类" @click="scrollCategoryTabs(1)"><ChevronRight :size="18" /></button>
+          </div>
+          <div v-if="filteredApps.length" class="marketplace-table">
+            <div class="marketplace-table-head">
+              <span>应用</span>
+              <span>类别</span>
+              <span>默认端口</span>
+              <span>描述</span>
+              <span>操作</span>
+            </div>
+            <article v-for="app in pagedApps" :key="app.key" class="marketplace-row" :class="{ 'is-disabled': !isInstallable(app) }">
+              <div class="marketplace-app-cell">
+                <BrandLogo :app-key="app.key" :app-name="app.name" size="small" />
+                <div>
+                  <strong>{{ app.name }}</strong>
+                  <small>{{ app.description }}</small>
+                </div>
+              </div>
+              <span class="category-chip">{{ app.category }}</span>
+              <span class="mono marketplace-port">{{ shortPortText(app) }}</span>
+              <span class="marketplace-description">{{ app.capabilities.slice(0, 3).join('、') || app.image }}</span>
+              <div class="marketplace-row-actions">
+                <a v-if="instanceUrl(app)" class="marketplace-action marketplace-action-light" :href="instanceUrl(app)" target="_blank" rel="noreferrer"><ExternalLink :size="15" />打开</a>
+                <RouterLink v-if="installed(app)" class="marketplace-action marketplace-action-light" to="/marketplace/instances">实例详情</RouterLink>
+                <button v-else-if="isInstallable(app)" class="marketplace-action marketplace-action-dark" type="button" @click="requestInstall(app)">
+                  <Download :size="15" />
+                  安装
+                </button>
+                <button v-if="app.custom" class="marketplace-action marketplace-action-danger" type="button" @click="deleting = app"><Trash2 :size="15" />删除</button>
+              </div>
+            </article>
+          </div>
+          <div v-if="filteredApps.length" class="marketplace-pagination" aria-label="应用分页">
+            <span>{{ pageStart }}-{{ pageEnd }} / {{ filteredApps.length }}</span>
+            <div class="marketplace-page-controls">
+              <button type="button" :disabled="currentPage <= 1" @click="changePage(-1)"><ChevronLeft :size="17" />上一页</button>
+              <strong>{{ currentPage }} / {{ totalPages }}</strong>
+              <button type="button" :disabled="currentPage >= totalPages" @click="changePage(1)">下一页<ChevronRight :size="17" /></button>
+            </div>
+          </div>
+          <StateBlock v-if="!loading && !apps.length && !error" title="暂无应用模板" description="当前没有可安装模板。可以创建自定义模板。" :icon="Layers">
+            <RouterLink class="marketplace-action marketplace-action-dark" to="/marketplace/templates/new">自定义模板</RouterLink>
+          </StateBlock>
+          <StateBlock v-else-if="apps.length && !filteredApps.length" title="没有匹配的应用" description="调整搜索关键词或分类后再试。" />
+        </section>
       </div>
-    </section>
+
+      <aside class="marketplace-sidecolumn">
+        <section class="side-panel install-queue-panel">
+          <div class="side-panel-head">
+            <h2>操作队列</h2>
+            <span class="count-badge">{{ installQueue.length }}</span>
+          </div>
+          <div v-if="installQueue.length" class="install-queue-list">
+            <article v-for="item in installQueue" :key="item.key" class="queue-item">
+              <div>
+                <strong>{{ item.name }}</strong>
+                <span>{{ item.action }} · {{ item.statusLabel }} · {{ item.progress }}%</span>
+                <small v-if="item.detail">{{ item.detail }}</small>
+              </div>
+              <span class="queue-status" :class="item.stateClass">{{ item.statusLabel }}</span>
+              <div class="queue-progress"><span :style="{ width: `${item.progress}%` }"></span></div>
+            </article>
+          </div>
+          <div v-else class="queue-empty">
+            <Activity :size="24" />
+            <strong>当前没有应用操作</strong>
+            <span>正在执行的安装、更新和卸载任务会显示在这里。</span>
+          </div>
+        </section>
+
+        <section class="side-panel">
+          <div class="side-panel-head">
+            <h2>已安装</h2>
+            <span class="count-badge">{{ installedTemplates.length }}</span>
+            <RouterLink class="side-icon-link" to="/marketplace/instances" aria-label="查看应用实例"><PackageSearch :size="18" /></RouterLink>
+          </div>
+          <div v-if="visibleInstalledTemplates.length" class="installed-list">
+            <article v-for="app in visibleInstalledTemplates" :key="app.key" class="installed-row">
+              <BrandLogo :app-key="app.key" :app-name="app.name" size="tiny" />
+              <div class="installed-copy">
+                <strong>{{ app.name }}</strong>
+                <span>{{ installedInstance(app)?.host_port || shortPortText(app) }}</span>
+              </div>
+              <span class="running-dot"></span>
+              <span class="installed-status">{{ instanceStatusLabel(app) }}</span>
+              <a v-if="instanceUrl(app)" class="mini-button" :href="instanceUrl(app)" target="_blank" rel="noreferrer">打开</a>
+              <RouterLink v-else class="mini-button" to="/marketplace/instances">实例</RouterLink>
+            </article>
+          </div>
+          <div v-else class="side-empty">暂无已安装应用</div>
+        </section>
+
+        <div class="marketplace-stat-grid">
+          <div class="marketplace-stat">
+            <ShieldCheck :size="22" />
+            <span>已安装</span>
+            <strong>{{ metrics.installed }}</strong>
+          </div>
+          <div class="marketplace-stat">
+            <Gauge :size="22" />
+            <span>运行中</span>
+            <strong>{{ metrics.running }}</strong>
+          </div>
+          <div class="marketplace-stat">
+            <Package :size="22" />
+            <span>可安装</span>
+            <strong>{{ metrics.installable }}</strong>
+          </div>
+          <div class="marketplace-stat">
+            <Box :size="22" />
+            <span>自定义</span>
+            <strong>{{ metrics.custom }}</strong>
+          </div>
+        </div>
+      </aside>
+    </div>
     <ActionConfirmDialog
       :open="Boolean(deleting)"
       title="删除模板"
@@ -198,5 +579,6 @@ onMounted(load)
       @close="deleting = null"
       @confirm="deleteTemplate"
     />
+    <AppInstallDialog :open="Boolean(installingApp)" :app="installingApp" @close="closeInstallDialog" @installed="handleOperationFinished" @operation-updated="upsertOperation" />
   </section>
 </template>

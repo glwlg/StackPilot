@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Network, RefreshCw, Trash2 } from 'lucide-vue-next'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import ActionConfirmDialog from '@/components/shared/ActionConfirmDialog.vue'
@@ -7,10 +7,13 @@ import StatusBadge from '@/components/shared/StatusBadge.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
 import DataTable from '@/components/shared/DataTable.vue'
 import DetailDrawer from '@/components/shared/DetailDrawer.vue'
+import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
+import { useTargetStore } from '@/stores/target'
 import type { DockerNetwork } from '@/types'
 
+const target = useTargetStore()
 const rows = ref<DockerNetwork[]>([])
 const error = ref('')
 const status = ref('')
@@ -30,7 +33,8 @@ async function load(clearStatus = true) {
   error.value = ''
   if (clearStatus) status.value = ''
   try {
-    rows.value = await stackpilotApi.networks()
+    if (!target.scope) return
+    rows.value = await stackpilotApi.networks(target.scope)
     selectedNetworkIds.value = new Set([...selectedNetworkIds.value].filter((id) => rows.value.some((row) => row.id === id && row.removable)))
   } catch (err) {
     error.value = formatError(err)
@@ -47,7 +51,7 @@ async function confirmDelete() {
   status.value = ''
   deleting.value = true
   try {
-    await stackpilotApi.removeNetwork(networkId)
+    await stackpilotApi.removeNetwork(networkId, target.scope)
     selected.value = null
     pendingDelete.value = null
     selectedNetworkIds.value = new Set([...selectedNetworkIds.value].filter((id) => id !== networkId))
@@ -67,7 +71,7 @@ async function confirmBatchDelete() {
   status.value = ''
   deleting.value = true
   try {
-    const result = await stackpilotApi.removeNetworks(targets.map((row) => row.id))
+    const result = await stackpilotApi.removeNetworks(targets.map((row) => row.id), target.scope)
     pendingBatchDelete.value = false
     selectedNetworkIds.value = new Set()
     status.value = result.failed_count
@@ -135,6 +139,7 @@ function toggleAllRemovable() {
 }
 
 onMounted(load)
+watch(() => target.scopeQuery, () => load())
 </script>
 
 <template>
@@ -144,6 +149,7 @@ onMounted(load)
     </PageHeader>
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
     <div v-if="status" class="alert">{{ status }}</div>
+    <TargetCapabilityGate capability="docker" single>
     <section class="panel">
       <StateBlock v-if="loading && !rows.length" title="正在读取网络" description="正在扫描 Docker 网络和连接容器。" />
       <div v-if="rows.length" class="panel-header">
@@ -295,5 +301,6 @@ onMounted(load)
         </div>
       </div>
     </ActionConfirmDialog>
+    </TargetCapabilityGate>
   </section>
 </template>

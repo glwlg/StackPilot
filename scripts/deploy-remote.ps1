@@ -171,11 +171,15 @@ set_env STACKPILOT_COMPOSE_HOST_WRITE_ENABLED true
 if [ -f "`$REMOTE_DIR/deploy/sing-box-plus/servers.local.json" ]; then
   if [ "`$RUN_AS_ROOT" = "true" ]; then
     sudo_cmd mkdir -p "`$DATA_DIR/sing-box-plus"
-    sudo_cmd cp "`$REMOTE_DIR/deploy/sing-box-plus/servers.local.json" "`$DATA_DIR/sing-box-plus/servers.local.json"
+    if [ ! -f "`$DATA_DIR/sing-box-plus/servers.local.json" ]; then
+      sudo_cmd cp "`$REMOTE_DIR/deploy/sing-box-plus/servers.local.json" "`$DATA_DIR/sing-box-plus/servers.local.json"
+    fi
     sudo_cmd chmod 0600 "`$DATA_DIR/sing-box-plus/servers.local.json"
   else
     mkdir -p "`$DATA_DIR/sing-box-plus"
-    cp "`$REMOTE_DIR/deploy/sing-box-plus/servers.local.json" "`$DATA_DIR/sing-box-plus/servers.local.json"
+    if [ ! -f "`$DATA_DIR/sing-box-plus/servers.local.json" ]; then
+      cp "`$REMOTE_DIR/deploy/sing-box-plus/servers.local.json" "`$DATA_DIR/sing-box-plus/servers.local.json"
+    fi
     chmod 0600 "`$DATA_DIR/sing-box-plus/servers.local.json"
   fi
   set_env STACKPILOT_SING_BOX_PLUS_INVENTORY_PATH "`$DATA_DIR/sing-box-plus/servers.local.json"

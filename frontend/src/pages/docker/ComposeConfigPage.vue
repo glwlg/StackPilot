@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { RefreshCw, Save } from 'lucide-vue-next'
+import { RefreshCw, Rocket, Save } from 'lucide-vue-next'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import ActionConfirmDialog from '@/components/shared/ActionConfirmDialog.vue'
@@ -9,6 +9,7 @@ import EmptyState from '@/components/shared/EmptyState.vue'
 import YamlCodeEditor from '@/components/docker/YamlCodeEditor.vue'
 import { stackpilotApi } from '@/services/stackpilot'
 import { formatError } from '@/services/api'
+import { useTargetStore } from '@/stores/target'
 import type { ComposeConfig, ComposeConfigFile } from '@/types'
 
 type DiffLine = {
@@ -20,6 +21,7 @@ type DiffLine = {
 
 const route = useRoute()
 const router = useRouter()
+const target = useTargetStore()
 const config = ref<ComposeConfig | null>(null)
 const configFiles = ref<ComposeConfigFile[]>([])
 const updatePlan = ref<any | null>(null)
@@ -28,7 +30,9 @@ const loadFailed = ref(false)
 const notice = ref('')
 const error = ref('')
 const confirming = ref(false)
+const publishConfirming = ref(false)
 const saving = ref(false)
+const publishing = ref(false)
 
 const projectName = computed(() => String(route.params.name))
 const selectedPath = computed(() => normalizeQueryValue(route.query.path))
@@ -62,8 +66,18 @@ const pageDescription = computed(() => {
   return '查看 Compose 配置'
 })
 const readonlyReason = computed(() => selectedFile.value?.readonly_reason || config.value?.file?.readonly_reason || '只读项目不能从此页面保存。')
+const currentConfigPath = computed(() => selectedFile.value?.host_path || config.value?.path || '')
 const canShowSaveAction = computed(() => Boolean(config.value?.editable) && !unchanged.value && validation.value.status === 'passed')
-const canSubmitSave = computed(() => canShowSaveAction.value && !saving.value)
+const canSubmitSave = computed(() => canShowSaveAction.value && !saving.value && !publishing.value)
+const canShowPublishAction = computed(() => Boolean(config.value && updatePlan.value?.executable))
+const publishWillSave = computed(() => Boolean(config.value?.editable && !unchanged.value))
+const canSubmitPublish = computed(() => {
+  if (!canShowPublishAction.value || publishing.value || saving.value) return false
+  if (!config.value) return false
+  if (validation.value.status !== 'passed') return false
+  if (publishWillSave.value && !canSubmitSave.value) return false
+  return true
+})
 const actionStatusLabel = computed(() => {
   if (configViewState.value === 'readonly') return '只读配置'
   if (configViewState.value === 'unmounted') return selectedFile.value?.status_label || '未挂载'
@@ -89,9 +103,21 @@ const saveBlockedReason = computed(() => {
   if (validation.value.status !== 'passed') return validation.value.summary
   return ''
 })
+const publishBlockedReason = computed(() => {
+  if (!config.value) return '需要先加载配置。'
+  if (!updatePlan.value?.executable) return '当前项目暂不能发布。'
+  if (validation.value.status !== 'passed') return validation.value.summary
+  if (publishWillSave.value && !config.value.editable) return readonlyReason.value
+  return ''
+})
 const saveConfirmMessage = computed(() =>
-  `项目：${projectName.value}。路径：${selectedFile.value?.host_path || config.value?.path || '未加载'}。${diffSummary.value.summary}。${validation.value.summary}。${backupNotice.value}`,
+  `项目：${projectName.value}。路径：${currentConfigPath.value || '未加载'}。${diffSummary.value.summary}。${validation.value.summary}。${backupNotice.value}`,
 )
+const publishConfirmMessage = computed(() => {
+  const serviceText = `${serviceCount.value || validation.value.service_count} 个服务`
+  const saveText = publishWillSave.value ? `${diffSummary.value.summary}，发布前会先保存配置并创建备份。` : '将使用当前 Compose 配置。'
+  return `项目：${projectName.value}。路径：${currentConfigPath.value || '未加载'}。${saveText}发布会启动或更新 ${serviceText}。`
+})
 
 async function load() {
   loadFailed.value = false
@@ -101,14 +127,18 @@ async function load() {
   config.value = null
   updatePlan.value = null
   content.value = ''
+  if (!target.scope) {
+    loadFailed.value = true
+    return
+  }
   try {
-    configFiles.value = await stackpilotApi.composeFiles(projectName.value)
+    configFiles.value = await stackpilotApi.composeFiles(projectName.value, target.scope)
   } catch {
     loadFailed.value = true
     return
   }
   try {
-    const configData = await stackpilotApi.composeConfig(projectName.value, selectedPath.value)
+    const configData = await stackpilotApi.composeConfig(projectName.value, selectedPath.value, target.scope)
     config.value = configData
     content.value = config.value.content
     configFiles.value = configData.files?.length ? configData.files : configFiles.value
@@ -118,7 +148,7 @@ async function load() {
     return
   }
   try {
-    updatePlan.value = await stackpilotApi.composeUpdatePlan(projectName.value)
+    updatePlan.value = await stackpilotApi.composeUpdatePlan(projectName.value, target.scope)
   } catch {
     updatePlan.value = null
   }
@@ -130,11 +160,7 @@ async function submitSave() {
   loadFailed.value = false
   saving.value = true
   try {
-    const result = await stackpilotApi.saveComposeConfig(projectName.value, {
-      config_path: selectedFile.value?.host_path || config.value.path,
-      content: content.value,
-      baseline_sha256: config.value.content_sha256,
-    })
+    const result = await saveCurrentConfig()
     confirming.value = false
     await load()
     notice.value = `配置已保存，备份路径：${result.backup_path}`
@@ -143,6 +169,39 @@ async function submitSave() {
   } finally {
     saving.value = false
   }
+}
+
+async function confirmPublish() {
+  if (!canSubmitPublish.value || !config.value) return
+  notice.value = ''
+  error.value = ''
+  loadFailed.value = false
+  publishing.value = true
+  try {
+    const path = currentConfigPath.value
+    let backupPath = ''
+    if (publishWillSave.value) {
+      const saveResult = await saveCurrentConfig()
+      backupPath = saveResult.backup_path
+    }
+    await stackpilotApi.composeProjectUpdate(projectName.value, path, target.scope)
+    publishConfirming.value = false
+    await load()
+    notice.value = backupPath ? `发布已完成，备份路径：${backupPath}` : '发布已完成。'
+  } catch (err) {
+    error.value = formatError(err)
+  } finally {
+    publishing.value = false
+  }
+}
+
+async function saveCurrentConfig() {
+  if (!config.value) throw new Error('需要先加载配置。')
+  return stackpilotApi.saveComposeConfig(projectName.value, {
+    config_path: currentConfigPath.value || config.value.path,
+    content: content.value,
+    baseline_sha256: config.value.content_sha256,
+  }, target.scope)
 }
 
 async function selectFile(file: ComposeConfigFile) {
@@ -289,6 +348,9 @@ function composeServiceNames(lines: string[]) {
 watch(() => route.query.path, () => {
   void load()
 })
+watch(() => target.scopeQuery, () => {
+  void load()
+})
 onMounted(load)
 </script>
 
@@ -296,11 +358,15 @@ onMounted(load)
   <section class="page">
     <PageHeader :title="`${projectName} 配置`" :description="pageDescription">
       <button class="btn" type="button" @click="load"><RefreshCw :size="17" />刷新</button>
-      <button v-if="canShowSaveAction" class="btn btn-primary" type="button" :disabled="!canSubmitSave" @click="confirming = true">
+      <button v-if="canShowSaveAction" class="btn" type="button" :disabled="!canSubmitSave" @click="confirming = true">
         <Save :size="17" />
         {{ saving ? '保存中' : '保存配置' }}
       </button>
-      <StatusBadge v-else :status="actionStatusKind" :label="actionStatusLabel" />
+      <button v-if="canShowPublishAction" class="btn btn-primary" type="button" :disabled="!canSubmitPublish" @click="publishConfirming = true">
+        <Rocket :size="17" />
+        {{ publishing ? '发布中' : '发布' }}
+      </button>
+      <StatusBadge v-if="!canShowSaveAction && !canShowPublishAction" :status="actionStatusKind" :label="actionStatusLabel" />
     </PageHeader>
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
     <div v-if="notice" class="alert">{{ notice }}</div>
@@ -340,10 +406,12 @@ onMounted(load)
     <section v-if="updatePlan" class="panel">
       <div class="panel-header">
         <h2 class="panel-title">更新计划</h2>
-        <StatusBadge status="warning" :label="updatePlan.editable ? '需发布流程' : '只读项目'" />
+        <StatusBadge :status="updatePlan.executable ? 'available' : 'warning'" :label="updatePlan.executable ? '可发布' : updatePlan.editable ? '需发布流程' : '只读项目'" />
       </div>
       <div class="panel-body">
-        <div class="alert alert-warning">配置当前为只读。更新需走发布流程；操作前请确认备份、服务影响和回滚窗口。</div>
+        <div class="alert alert-warning">
+          {{ updatePlan.editable ? '发布会按当前 Compose 配置启动或更新服务；操作前请确认备份、服务影响和回滚窗口。' : '当前配置只读；发布会按已加载的 Compose 配置启动或更新服务。' }}
+        </div>
         <div class="grid-two">
           <div>
             <div class="muted">执行步骤</div>
@@ -453,6 +521,27 @@ onMounted(load)
             </div>
           </div>
         </div>
+      </div>
+    </ActionConfirmDialog>
+    <ActionConfirmDialog
+      :open="publishConfirming"
+      title="发布 Compose 项目"
+      :message="publishConfirmMessage"
+      confirm-label="发布"
+      busy-label="发布中"
+      :busy="publishing"
+      :confirm-disabled="!canSubmitPublish"
+      @close="publishConfirming = false"
+      @confirm="confirmPublish"
+    >
+      <div class="confirm-fields">
+        <div class="confirm-detail-grid">
+          <div><span class="meta-label">项目</span><strong class="mono">{{ projectName }}</strong></div>
+          <div><span class="meta-label">路径</span><strong class="mono">{{ currentConfigPath }}</strong></div>
+          <div><span class="meta-label">配置</span><strong>{{ publishWillSave ? diffSummary.summary : '配置未变更' }}</strong></div>
+          <div><span class="meta-label">服务</span><strong>{{ serviceCount || validation.service_count }} 个</strong></div>
+        </div>
+        <div v-if="publishBlockedReason" class="alert alert-warning">{{ publishBlockedReason }}</div>
       </div>
     </ActionConfirmDialog>
   </section>

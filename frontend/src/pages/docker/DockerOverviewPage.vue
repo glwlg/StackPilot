@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { AlertTriangle, Container, HardDrive, Image, Layers, Network, RefreshCw, Server } from 'lucide-vue-next'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
+import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
 import { stackpilotApi } from '@/services/stackpilot'
 import { formatError } from '@/services/api'
 import { formatDate } from '@/components/shared/Formatters'
+import { useTargetStore } from '@/stores/target'
 
+const target = useTargetStore()
 const summary = ref<any>(null)
 const projects = ref<any[]>([])
 const error = ref('')
@@ -58,8 +61,14 @@ function runRatio(project: any) {
 async function load() {
   loading.value = true
   error.value = ''
+  if (!target.scope) {
+    summary.value = null
+    projects.value = []
+    loading.value = false
+    return
+  }
   try {
-    const [summaryData, projectData] = await Promise.all([stackpilotApi.dockerSummary(), stackpilotApi.composeProjects()])
+    const [summaryData, projectData] = await Promise.all([stackpilotApi.dockerSummary(target.scope), stackpilotApi.composeProjects(target.scope)])
     summary.value = summaryData
     projects.value = projectData
     lastLoadedAt.value = Date.now()
@@ -71,6 +80,7 @@ async function load() {
 }
 
 onMounted(load)
+watch(() => target.scopeQuery, load)
 </script>
 
 <template>
@@ -83,7 +93,8 @@ onMounted(load)
       </button>
     </PageHeader>
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
-    <StateBlock v-if="loading && !summary" title="正在读取 Docker 状态" description="正在连接 Docker Engine 并扫描本机资源。" />
+    <TargetCapabilityGate capability="docker" single>
+    <StateBlock v-if="loading && !summary" title="正在读取 Docker 状态" description="正在连接目标 Docker Engine 并扫描资源。" />
     <StateBlock v-if="!loading && !summary && !error" title="暂无 Docker 数据" description="当前没有可展示的 Docker Engine 信息。">
       <button class="btn" @click="load"><RefreshCw :size="17" />刷新</button>
     </StateBlock>
@@ -191,5 +202,6 @@ onMounted(load)
         </RouterLink>
       </div>
     </section>
+    </TargetCapabilityGate>
   </section>
 </template>

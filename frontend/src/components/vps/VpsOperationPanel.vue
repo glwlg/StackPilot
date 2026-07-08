@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { Archive, CheckCircle2, FileCode2, HeartPulse, RotateCw, ShieldCheck, UploadCloud } from 'lucide-vue-next'
+import { computed, ref } from 'vue'
+import { Archive, CheckCircle2, FileCode2, HeartPulse, RotateCw, ShieldCheck, Shuffle, UploadCloud } from 'lucide-vue-next'
+import ActionConfirmDialog from '@/components/shared/ActionConfirmDialog.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import { formatDate } from '@/components/shared/Formatters'
 import type { VpsOperationRecord, VpsServerRecord } from '@/types'
@@ -10,7 +12,7 @@ defineProps<{
   busyOperation?: string
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   run: [operationType: string, confirm: boolean]
 }>()
 
@@ -27,6 +29,23 @@ const plannedActions = [
   { key: 'reconfigure', label: '准备改配置', icon: RotateCw },
   { key: 'restart-services', label: '准备重启', icon: RotateCw },
 ]
+
+const executeActions = [
+  { key: 'rotate-ports', label: '一键换端口', icon: Shuffle },
+]
+
+const pendingActionKey = ref('')
+const pendingAction = computed(() => executeActions.find((action) => action.key === pendingActionKey.value) || null)
+
+function requestExecute(actionKey: string) {
+  pendingActionKey.value = actionKey
+}
+
+function confirmExecute() {
+  if (!pendingAction.value) return
+  emit('run', pendingAction.value.key, true)
+  pendingActionKey.value = ''
+}
 </script>
 
 <template>
@@ -75,6 +94,25 @@ const plannedActions = [
           </button>
         </div>
       </section>
+      <section class="operation-action-group operation-action-group-danger">
+        <div class="operation-action-group-head">
+          <strong>高风险执行</strong>
+          <span>确认后立即改动远端服务</span>
+        </div>
+        <div class="operation-action-grid">
+          <button
+            v-for="action in executeActions"
+            :key="action.key"
+            class="btn btn-danger-soft"
+            type="button"
+            :disabled="!server || busyOperation === action.key"
+            @click="requestExecute(action.key)"
+          >
+            <component :is="action.icon" :size="16" />
+            {{ busyOperation === action.key ? '执行中' : action.label }}
+          </button>
+        </div>
+      </section>
     </div>
 
     <div v-if="operations.length" class="operation-list">
@@ -96,5 +134,17 @@ const plannedActions = [
         <p v-if="operation.result?.next_step" class="muted">{{ operation.result.next_step }}</p>
       </article>
     </div>
+
+    <ActionConfirmDialog
+      :open="Boolean(pendingAction)"
+      title="确认换端口"
+      message="将重新分配节点端口、重载 Sing-Box 并刷新订阅。请确认云防火墙会放行新端口。"
+      confirm-label="执行换端口"
+      busy-label="执行中"
+      :danger="true"
+      :busy="Boolean(pendingAction && busyOperation === pendingAction.key)"
+      @close="pendingActionKey = ''"
+      @confirm="confirmExecute"
+    />
   </section>
 </template>

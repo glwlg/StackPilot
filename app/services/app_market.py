@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import shutil
 import time
 import re
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
-from app.models import AppInstance, AppTemplateRecord
+from app.core.database import SessionLocal
+from app.models import AppInstance, AppTemplateRecord, OpsTask
 from app.services.docker_service import (
     get_docker_client,
+    hide_compose_project_from_catalog,
     next_available_port,
     port_is_allocated,
     recreate_container_with_image,
@@ -30,6 +34,7 @@ from app.services.task_service import create_task, set_task_state, step
 
 BUILTIN_APP_SOURCE_PATH = Path(__file__).resolve().parents[1] / "catalog" / "builtin_app_templates.json"
 LEGACY_BUILTIN_APP_KEYS = {"uptime-kuma", "glances"}
+GENERATE_LARAVEL_APP_KEY = "$STACKPILOT_GENERATE_LARAVEL_APP_KEY"
 REQUIRED_TEMPLATE_FIELDS = {
     "key",
     "name",
@@ -217,7 +222,49 @@ def _template_environment(template: dict[str, Any]) -> dict[str, str]:
     environment = template.get("environment") or {}
     if not isinstance(environment, dict):
         return {}
-    return {str(key).strip(): str(value) for key, value in environment.items() if str(key).strip()}
+    resolved: dict[str, str] = {}
+    for raw_key, raw_value in environment.items():
+        key = str(raw_key).strip()
+        if not key:
+            continue
+        value = str(raw_value)
+        if value == GENERATE_LARAVEL_APP_KEY:
+            value = f"base64:{base64.b64encode(secrets.token_bytes(32)).decode('ascii')}"
+        resolved[key] = value
+    return resolved
+
+
+def _container_log_tail(client: docker.DockerClient | None, container_name: str, *, lines: int = 80) -> str:
+    if client is None:
+        return ""
+    try:
+        container = client.containers.get(container_name)
+        output = container.logs(tail=lines, stdout=True, stderr=True)
+        if isinstance(output, bytes):
+            text = output.decode("utf-8", errors="replace")
+        else:
+            text = str(output)
+    except (DockerException, APIError, NotFound):
+        return ""
+    return "\n".join(text.strip().splitlines()[-lines:])
+
+
+def _last_log_line(log_tail: str) -> str:
+    for line in reversed(log_tail.splitlines()):
+        cleaned = re.sub(r"\s+", " ", line).strip()
+        if cleaned:
+            return cleaned[:240]
+    return ""
+
+
+def _install_failure_detail(exc: Exception, log_tail: str) -> str:
+    if "An application key is missing" in log_tail:
+        return "容器初始化失败：缺少 APP_KEY"
+    message = str(exc).strip() or "安装未完成"
+    last_line = _last_log_line(log_tail)
+    if last_line:
+        return f"{message}；容器日志：{last_line}"
+    return message
 
 
 def _remove_managed_app_container(client: docker.DockerClient, *, app_key: str, container_name: str) -> str | None:
@@ -260,9 +307,19 @@ def _cleanup_failed_install_artifacts(client: docker.DockerClient | None, *, app
     return cleanup_steps
 
 
-async def install_app(
+def _install_plan(dependency_summary: str = "等待安装检查") -> list[dict[str, Any]]:
+    return [
+        step("检查端口、依赖和应用登记", "done" if dependency_summary != "等待安装检查" else "pending", dependency_summary),
+        step("创建独立网络和数据卷"),
+        step("拉取镜像并启动容器"),
+        step("执行健康检查"),
+    ]
+
+
+async def queue_app_install(
     session: AsyncSession,
     *,
+    server_id: int,
     app_key: str,
     name: str,
     host_port: int,
@@ -271,11 +328,91 @@ async def install_app(
 ) -> dict[str, Any]:
     template = await get_template(session, app_key)
     if not template_install_enabled(template):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="该应用暂未开放安装")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="该应用当前不可安装")
+    if host_port < 1024 or host_port > 65535:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="端口必须在 1024 到 65535 之间")
+    project = _project_name(app_key)
+    existing = await session.scalar(select(AppInstance).where(AppInstance.compose_project == project))
+    if existing is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该应用已在 StackPilot 中登记")
+    task = await create_task(
+        session,
+        title=f"安装 {template['name']}",
+        task_type="app_install",
+        source="marketplace",
+        risk_level=template["risk_level"],
+        server_id=server_id,
+        status="queued",
+        plan=_install_plan(),
+    )
+    task.result = {
+        "app_key": app_key,
+        "server_id": server_id,
+        "name": name,
+        "host_port": host_port,
+        "data_path": data_path,
+        "data_volume_name": data_volume_name,
+    }
+    session.add(task)
+    await session.flush()
+    await session.refresh(task)
+    return {"task": task}
+
+
+async def run_app_install_task(task_id: int, payload: dict[str, Any]) -> None:
+    async with SessionLocal() as session:
+        task = await session.get(OpsTask, task_id)
+        if task is None:
+            return
+        try:
+            await install_app(
+                session,
+                app_key=str(payload.get("app_key") or ""),
+                server_id=int(payload.get("server_id") or 0),
+                name=str(payload.get("name") or ""),
+                host_port=int(payload.get("host_port") or 0),
+                data_path=str(payload.get("data_path") or ""),
+                data_volume_name=str(payload.get("data_volume_name") or ""),
+                task=task,
+            )
+        except HTTPException as exc:
+            if task.status not in {"failed", "success"}:
+                await set_task_state(session, task, status="failed", steps=task.steps, result={"error": str(exc.detail)})
+        except Exception as exc:
+            await set_task_state(session, task, status="failed", steps=task.steps, result={"error": str(exc)})
+        await session.commit()
+
+
+async def install_app(
+    session: AsyncSession,
+    *,
+    server_id: int,
+    app_key: str,
+    name: str,
+    host_port: int,
+    data_path: str = "",
+    data_volume_name: str = "",
+    task: OpsTask | None = None,
+) -> dict[str, Any]:
+    template = await get_template(session, app_key)
+    if server_id <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请选择目标服务器")
+    if not template_install_enabled(template):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="该应用当前不可安装")
     if host_port < 1024 or host_port > 65535:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="端口必须在 1024 到 65535 之间")
     project = _project_name(app_key)
     container_name = _container_name(project)
+    if task is not None:
+        task.title = f"安装 {template['name']}"
+        task.task_type = "app_install"
+        task.source = "marketplace"
+        task.risk_level = template["risk_level"]
+        task.status = "running"
+        task.plan = _install_plan()
+        task.steps = []
+        session.add(task)
+        await session.flush()
     existing = await session.scalar(select(AppInstance).where(AppInstance.compose_project == project))
     if existing is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该应用已在 StackPilot 中登记")
@@ -291,21 +428,22 @@ async def install_app(
     install_dir = Path(settings.managed_apps_dir) / project
     compose_path = _write_compose_file(install_dir, template, project, host_port, volume_mounts)
 
-    task = await create_task(
-        session,
-        title=f"安装 {template['name']}",
-        task_type="app_install",
-        source="marketplace",
-        risk_level=template["risk_level"],
-        status="running",
-        plan=[
-            step("检查端口、依赖和应用登记", "done", dependency_result["summary"]),
-            step("创建独立网络和数据卷"),
-            step("拉取镜像并启动容器"),
-            step("执行健康检查"),
-        ],
-    )
-    await session.flush()
+    if task is None:
+        task = await create_task(
+            session,
+            title=f"安装 {template['name']}",
+            task_type="app_install",
+            source="marketplace",
+            risk_level=template["risk_level"],
+            server_id=server_id,
+            status="running",
+            plan=_install_plan(dependency_result["summary"]),
+        )
+        await session.flush()
+    else:
+        task.plan = _install_plan(dependency_result["summary"])
+        session.add(task)
+        await session.flush()
 
     steps = [step("检查端口、依赖和应用登记", "done", dependency_result["summary"])]
     if removed_orphan:
@@ -365,7 +503,7 @@ async def install_app(
         steps.append(step("执行健康检查", "done", health_detail))
 
         instance = AppInstance(
-            server_id=1,
+            server_id=server_id,
             app_key=app_key,
             name=name or template["name"],
             version=template["version"],
@@ -405,7 +543,9 @@ async def install_app(
         await set_task_state(session, task, status="failed", steps=steps, result={"error": "安装被拒绝"})
         raise
     except (DockerException, APIError, httpx.HTTPError) as exc:
-        steps.append(step("安装失败", "failed", str(exc)))
+        log_tail = await run_in_threadpool(_container_log_tail, client, container_name)
+        failure_detail = _install_failure_detail(exc, log_tail)
+        steps.append(step("安装失败", "failed", failure_detail))
         cleanup_steps = await run_in_threadpool(
             _cleanup_failed_install_artifacts,
             client,
@@ -415,9 +555,9 @@ async def install_app(
             install_dir=install_dir,
         )
         steps.extend(cleanup_steps)
-        await set_task_state(session, task, status="failed", steps=steps, result={"error": str(exc)})
+        await set_task_state(session, task, status="failed", steps=steps, result={"error": failure_detail, "container_log_tail": log_tail})
         cleanup_detail = "；已清理未完成容器，可重新安装" if any(item["label"] == "清理未完成容器" and item["status"] == "done" for item in cleanup_steps) else ""
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"安装失败：{exc}{cleanup_detail}") from exc
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"安装失败：{failure_detail}{cleanup_detail}") from exc
 
 
 async def update_instance(session: AsyncSession, instance: AppInstance) -> dict[str, Any]:
@@ -482,6 +622,7 @@ async def uninstall_instance(session: AsyncSession, instance: AppInstance, *, de
             step("停止并删除应用容器"),
             step("删除独立网络"),
             step("处理应用数据卷"),
+            step("清理应用项目索引"),
             step("移除应用登记"),
         ],
     )
@@ -526,6 +667,8 @@ async def uninstall_instance(session: AsyncSession, instance: AppInstance, *, de
         install_path = Path(instance.install_path)
         if install_path.exists():
             await run_in_threadpool(shutil.rmtree, install_path)
+        await run_in_threadpool(hide_compose_project_from_catalog, instance.compose_project)
+        steps.append(step("清理应用项目索引", "done", instance.compose_project))
         instance_id = instance.id
         await session.delete(instance)
         await session.flush()
@@ -598,7 +741,7 @@ def inspect_instance(instance: AppInstance) -> dict[str, Any]:
 async def install_recommendation(session: AsyncSession, app_key: str) -> dict[str, Any]:
     template = await get_template(session, app_key)
     if not template_install_enabled(template):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="该应用暂未开放安装")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="该应用当前不可安装")
     project = _project_name(app_key)
     recommended_port = next_available_port(int(template["default_port"]))
     volume_mounts = _volume_mounts(template, project, "", "")

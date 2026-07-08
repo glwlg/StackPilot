@@ -74,8 +74,58 @@ async def _ensure_sqlite_schema(conn: AsyncConnection) -> None:
         for column_name, column_type in server_columns.items():
             if column_name not in servers:
                 await conn.exec_driver_sql(f"ALTER TABLE servers ADD COLUMN {column_name} {column_type}")
+        await _backfill_sqlite_network_profiles(conn)
+    ops_tasks = await _table_columns(conn, "ops_tasks")
+    if ops_tasks and "batch_id" not in ops_tasks:
+        await conn.exec_driver_sql("ALTER TABLE ops_tasks ADD COLUMN batch_id INTEGER")
 
 
 async def _table_columns(conn: AsyncConnection, table_name: str) -> set[str]:
     rows = (await conn.exec_driver_sql(f"PRAGMA table_info({table_name})")).mappings().all()
     return {str(row["name"]) for row in rows}
+
+
+async def _backfill_sqlite_network_profiles(conn: AsyncConnection) -> None:
+    profiles = await _table_columns(conn, "server_network_profiles")
+    if not profiles:
+        return
+    await conn.exec_driver_sql(
+        """
+        INSERT OR IGNORE INTO server_network_profiles (
+            server_id,
+            sing_box_status,
+            sing_box_version,
+            nginx_status,
+            nginx_version,
+            certificate_days,
+            public_endpoint,
+            subscription_url,
+            subscription_domain,
+            subscription_scheme,
+            expected_node_host,
+            sni,
+            rathole_endpoint,
+            tunnel_mode,
+            detected_config,
+            updated_at
+        )
+        SELECT
+            id,
+            COALESCE(sing_box_status, 'unknown'),
+            sing_box_version,
+            COALESCE(nginx_status, 'unknown'),
+            nginx_version,
+            certificate_days,
+            public_endpoint,
+            subscription_url,
+            subscription_domain,
+            subscription_scheme,
+            expected_node_host,
+            sni,
+            rathole_endpoint,
+            tunnel_mode,
+            '{}',
+            COALESCE(updated_at, CURRENT_TIMESTAMP)
+        FROM servers
+        """
+    )
