@@ -304,8 +304,8 @@ onBeforeUnmount(() => {
     <div v-if="detail" class="metric-grid terminal-status-grid">
       <section class="metric-card"><div><div class="metric-label">状态</div><div class="metric-value"><StatusBadge :status="detail.status" /></div></div></section>
       <section class="metric-card"><div><div class="metric-label">连接</div><div class="metric-value"><StatusBadge :status="statusKind" :label="statusLabel" /></div></div></section>
-      <section class="metric-card"><div><div class="metric-label">Shell</div><div class="metric-value" style="font-size: 18px">{{ shellLabel }}</div></div></section>
-      <section class="metric-card"><div><div class="metric-label">容器</div><div class="metric-value" style="font-size: 18px">{{ detail.short_id }}</div></div></section>
+      <section class="metric-card"><div><div class="metric-label">Shell</div><div class="metric-value metric-value-sm">{{ shellLabel }}</div></div></section>
+      <section class="metric-card"><div><div class="metric-label">容器</div><div class="metric-value metric-value-sm">{{ detail.short_id }}</div></div></section>
     </div>
     <div v-if="detail" class="terminal-status-summary">
       <StatusBadge :status="detail.status" />

@@ -5,6 +5,7 @@ import PageHeader from '@/components/shared/PageHeader.vue'
 import MetricCard from '@/components/shared/MetricCard.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
+import ResourceBar from '@/components/shared/ResourceBar.vue'
 import { stackpilotApi } from '@/services/stackpilot'
 import { formatDate } from '@/components/shared/Formatters'
 import { formatError } from '@/services/api'
@@ -16,14 +17,16 @@ const error = ref('')
 const loading = ref(false)
 const lastLoadedAt = ref<number | null>(null)
 
+const hasAlerts = computed(() => Number(data.value?.metrics?.alerts || 0) > 0)
+
 const healthTitle = computed(() => {
   if (!data.value) return ''
-  if (data.value.metrics.alerts > 0) return `${data.value.metrics.alerts} 个事项需要处理`
+  if (hasAlerts.value) return `${data.value.metrics.alerts} 个事项需要处理`
   return '当前服务器状态正常'
 })
 const healthDescription = computed(() => {
   if (!data.value) return ''
-  if (data.value.metrics.alerts > 0) return `发现 ${data.value.metrics.alerts} 条告警，优先检查退出容器和健康检查失败对象。`
+  if (hasAlerts.value) return `发现 ${data.value.metrics.alerts} 条告警，优先检查退出容器和健康检查失败对象。`
   return '核心资源、容器和应用实例没有发现需要立即处理的问题。'
 })
 
@@ -31,9 +34,9 @@ const commandLinks = computed(() => [
   {
     to: '/docker/containers',
     title: '容器巡检',
-    detail: data.value?.metrics.alerts ? '优先查看退出和健康异常容器' : '查看运行状态、端口和资源占用',
-    status: data.value?.metrics.alerts ? 'warning' : 'running',
-    label: data.value?.metrics.alerts ? '需关注' : '正常',
+    detail: hasAlerts.value ? '优先查看退出和健康异常容器' : '查看运行状态、端口和资源占用',
+    status: hasAlerts.value ? 'warning' : 'running',
+    label: hasAlerts.value ? '需关注' : '正常',
   },
   {
     to: '/system/terminal',
@@ -91,7 +94,7 @@ watch(() => target.scopeQuery, load)
     </PageHeader>
 
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
-    <div class="alert">
+    <div class="alert overview-target-alert">
       <strong>当前目标</strong>
       <span>{{ target.targetLabel }}</span>
     </div>
@@ -101,23 +104,29 @@ watch(() => target.scopeQuery, load)
     </StateBlock>
 
     <div v-if="data" class="metric-grid">
-      <MetricCard label="服务器" :value="data.metrics.servers" :icon="Boxes" note="当前接入数量" />
-      <MetricCard label="运行容器" :value="`${data.metrics.running_containers} / ${data.metrics.containers}`" :icon="Container" tone="black" />
+      <MetricCard
+        label="告警"
+        :value="data.metrics.alerts"
+        :icon="AlertTriangle"
+        :tone="hasAlerts ? 'orange' : 'black'"
+        :note="hasAlerts ? '需要关注' : '暂无告警'"
+      />
+      <MetricCard label="运行容器" :value="`${data.metrics.running_containers} / ${data.metrics.containers}`" :icon="Container" />
       <MetricCard label="应用实例" :value="data.metrics.apps" :icon="Activity" note="StackPilot 管理" />
-      <MetricCard label="告警" :value="data.metrics.alerts" :icon="AlertTriangle" tone="orange" note="需要关注" />
+      <MetricCard label="服务器" :value="data.metrics.servers" :icon="Boxes" note="当前接入数量" />
     </div>
 
-    <section v-if="data" class="panel panel-flat overview-command" :class="{ 'health-panel-warning': data.metrics.alerts }">
+    <section v-if="data" class="panel panel-flat overview-command" :class="{ 'health-panel-warning': hasAlerts }">
       <div class="overview-command-main">
         <div class="health-copy">
-          <StatusBadge :status="data.metrics.alerts ? 'warning' : 'running'" :label="data.metrics.alerts ? '需要关注' : '运行正常'" />
+          <StatusBadge :status="hasAlerts ? 'warning' : 'running'" :label="hasAlerts ? '需要关注' : '运行正常'" />
           <div>
             <h2>{{ healthTitle }}</h2>
             <p>{{ healthDescription }}</p>
           </div>
         </div>
         <div class="health-actions">
-          <RouterLink v-if="data.metrics.alerts" class="btn" to="/monitoring">查看告警</RouterLink>
+          <RouterLink v-if="hasAlerts" class="btn btn-primary" to="/monitoring">查看告警</RouterLink>
           <RouterLink class="btn" to="/chatops">对话运维</RouterLink>
           <RouterLink class="btn" to="/system/terminal">系统终端</RouterLink>
           <RouterLink class="btn" to="/docker/containers">查看容器</RouterLink>
@@ -140,30 +149,44 @@ watch(() => target.scopeQuery, load)
           <h2 class="panel-title">当前服务器</h2>
           <StatusBadge status="running" label="在线" />
         </div>
-        <div class="panel-body">
-          <table class="table">
-            <tbody>
-              <tr><th>主机</th><td>{{ data.server.hostname }}</td></tr>
-              <tr><th>系统</th><td>{{ data.server.os }}</td></tr>
-              <tr><th>CPU</th><td>{{ data.server.cpu_percent }}% · {{ data.server.cpu_count }} 核</td></tr>
-              <tr><th>内存</th><td>{{ data.server.memory.percent }}%</td></tr>
-              <tr><th>磁盘</th><td>{{ data.server.disk.percent }}%</td></tr>
-            </tbody>
-          </table>
+        <div class="panel-body stack-sm">
+          <div class="overview-server-meta">
+            <div>
+              <span class="meta-label">主机</span>
+              <strong class="text-break">{{ data.server.hostname }}</strong>
+            </div>
+            <div>
+              <span class="meta-label">系统</span>
+              <strong class="text-break">{{ data.server.os }}</strong>
+            </div>
+            <div>
+              <span class="meta-label">CPU</span>
+              <strong>{{ data.server.cpu_count }} 核</strong>
+            </div>
+          </div>
+          <ResourceBar label="CPU" :value="data.server.cpu_percent" :detail="`${data.server.cpu_percent}% · ${data.server.cpu_count} 核`" />
+          <ResourceBar label="内存" :value="data.server.memory.percent" :detail="`${data.server.memory.percent}%`" />
+          <ResourceBar label="磁盘" :value="data.server.disk.percent" :detail="`${data.server.disk.percent}%`" />
         </div>
       </section>
 
       <section class="panel">
         <div class="panel-header">
           <h2 class="panel-title">最近告警</h2>
+          <RouterLink v-if="data.alerts.length" class="btn btn-small" to="/monitoring">全部</RouterLink>
         </div>
         <StateBlock v-if="!data.alerts.length" title="暂无告警" description="当前未发现需要关注的服务器或容器状态。" />
         <table v-else class="table">
           <tbody>
             <tr v-for="alert in data.alerts" :key="alert.title">
-              <td>{{ alert.title }}</td>
+              <td class="cell-strong">{{ alert.title }}</td>
               <td class="muted">{{ alert.message }}</td>
-              <td><StatusBadge :status="alert.level === 'critical' ? 'failed' : 'warning'" :label="alert.level === 'critical' ? '严重' : '警告'" /></td>
+              <td>
+                <StatusBadge
+                  :status="alert.level === 'critical' ? 'failed' : 'warning'"
+                  :label="alert.level === 'critical' ? '严重' : '警告'"
+                />
+              </td>
             </tr>
           </tbody>
         </table>

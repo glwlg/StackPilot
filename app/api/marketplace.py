@@ -34,6 +34,7 @@ class InstallAppRequest(BaseModel):
     host_port: int = Field(..., ge=1024, le=65535)
     data_path: str = Field(default="", max_length=240)
     data_volume_name: str = Field(default="", max_length=160)
+    environment: dict[str, str] = Field(default_factory=dict)
 
 
 class AppTemplateRequest(BaseModel):
@@ -52,6 +53,10 @@ class AppTemplateRequest(BaseModel):
 
 class UninstallAppRequest(BaseModel):
     delete_data: bool = False
+
+
+class UpdateAppRequest(BaseModel):
+    version: str | None = Field(default=None, min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$")
 
 
 @router.get("/apps")
@@ -157,6 +162,7 @@ async def install(payload: InstallAppRequest, background_tasks: BackgroundTasks,
         host_port=payload.host_port,
         data_path=payload.data_path,
         data_volume_name=payload.data_volume_name,
+        environment=payload.environment,
     )
     await session.commit()
     task_payload = payload.model_dump()
@@ -184,13 +190,13 @@ async def instance_detail(instance_id: int, session: AsyncSession = Depends(get_
 
 
 @router.post("/instances/{instance_id}/update", dependencies=[Depends(require_admin)])
-async def update_app_instance(instance_id: int, session: AsyncSession = Depends(get_session)):
+async def update_app_instance(instance_id: int, payload: UpdateAppRequest | None = None, session: AsyncSession = Depends(get_session)):
     instance = await session.get(AppInstance, instance_id)
     if instance is None:
         from fastapi import HTTPException, status
 
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="应用实例不存在")
-    result = await update_instance(session, instance)
+    result = await update_instance(session, instance, version=payload.version if payload else None)
     return {"instance_id": result["instance"].id, "operation": serialize_operation(result["task"])}
 
 

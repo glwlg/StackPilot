@@ -397,7 +397,7 @@ onMounted(load)
             <StatusBadge :status="fileStatus(file)" :label="file.status_label" />
           </button>
         </div>
-        <div v-if="selectedFile && !selectedFile.readable" class="alert alert-warning" style="margin-top: 14px">
+        <div v-if="selectedFile && !selectedFile.readable" class="alert alert-warning mt-14">
           {{ selectedFile.readonly_reason || '当前配置文件暂不能读取。' }}
         </div>
       </div>
@@ -415,11 +415,11 @@ onMounted(load)
         <div class="grid-two">
           <div>
             <div class="muted">执行步骤</div>
-            <div style="margin-top: 8px">{{ updatePlan.steps.join('、') }}</div>
+            <div class="mt-8">{{ updatePlan.steps.join('、') }}</div>
           </div>
           <div>
             <div class="muted">配置备份</div>
-            <div style="margin-top: 8px">{{ updatePlan.backup_required ? '更新前创建备份' : '无需备份' }}</div>
+            <div class="mt-8">{{ updatePlan.backup_required ? '更新前创建备份' : '无需备份' }}</div>
           </div>
         </div>
       </div>
@@ -442,15 +442,15 @@ onMounted(load)
         <StatusBadge :status="canSubmitSave ? 'available' : 'warning'" :label="canSubmitSave ? '可保存' : saveBlockedReason" />
       </div>
       <div class="panel-body">
-        <div class="detail-grid" style="padding: 0">
+        <div class="detail-grid pad-0">
           <div><span class="meta-label">变更状态</span><strong>{{ unchanged ? '配置未变更' : diffSummary.summary }}</strong></div>
           <div><span class="meta-label">配置校验</span><strong>{{ validation.summary }}</strong></div>
           <div><span class="meta-label">服务数量</span><strong>{{ validation.service_count }} 个</strong></div>
           <div><span class="meta-label">备份</span><strong>{{ backupNotice }}</strong></div>
         </div>
-        <div v-if="!config.editable" class="alert alert-warning" style="margin-top: 14px">{{ readonlyReason }}</div>
-        <div v-if="validation.warnings.length" class="alert alert-warning" style="margin-top: 14px">{{ validation.warnings.join('；') }}</div>
-        <div v-if="validation.issues.length" class="alert alert-danger" style="margin-top: 14px">{{ validation.issues.join('；') }}</div>
+        <div v-if="!config.editable" class="alert alert-warning mt-14">{{ readonlyReason }}</div>
+        <div v-if="validation.warnings.length" class="alert alert-warning mt-14">{{ validation.warnings.join('；') }}</div>
+        <div v-if="validation.issues.length" class="alert alert-danger mt-14">{{ validation.issues.join('；') }}</div>
       </div>
     </section>
 
@@ -480,11 +480,11 @@ onMounted(load)
           <label>宿主机路径</label>
           <input class="input mono" :value="config.host_path || config.path" readonly />
         </div>
-        <div v-if="config.container_path" class="field" style="margin-top: 12px">
+        <div v-if="config.container_path" class="field mt-12">
           <label>访问路径</label>
           <input class="input mono" :value="config.container_path" readonly />
         </div>
-        <div class="field" style="margin-top: 16px">
+        <div class="field mt-16">
           <label>内容</label>
           <YamlCodeEditor v-model="content" :readonly="!config.editable" />
         </div>

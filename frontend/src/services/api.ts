@@ -2,6 +2,11 @@ import axios from 'axios'
 import { extractResponseDetailMessage, formatApiError } from './error-message'
 import { notifyError } from './notifications'
 
+declare module 'axios' {
+  export interface AxiosRequestConfig {
+    skipGlobalError?: boolean
+  }
+}
 export const api = axios.create({
   baseURL: '/api',
   timeout: 120000,

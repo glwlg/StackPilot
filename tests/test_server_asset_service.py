@@ -44,7 +44,7 @@ async def test_ensure_control_plane_server_adds_deployment_host_to_existing_vps_
 
     assert len(rows) == 4
     assert server.id == 4
-    assert server.name == "StackPilot 部署机"
+    assert server.name == "host"
     assert server.host == "192.168.1.100"
     assert server.auth_type == "local-docker-socket"
     assert server.status == "online"
@@ -83,7 +83,7 @@ async def test_ensure_control_plane_server_does_not_rewrite_same_host_ssh_server
     assert rows[0].ssh_status == "unchecked"
     assert rows[0].tags == ["vps"]
     assert deployment_server.id == rows[1].id
-    assert rows[1].name == "StackPilot 部署机"
+    assert rows[1].name == "host"
     assert rows[1].host == "192.168.1.100"
     assert rows[1].auth_type == "local-docker-socket"
     assert rows[1].status == "online"
@@ -114,7 +114,7 @@ async def test_ensure_control_plane_server_normalizes_existing_local_socket_reco
 
     assert len(rows) == 1
     assert deployment_server.id == local_server.id
-    assert rows[0].name == "StackPilot 部署机"
+    assert rows[0].name == "host"
     assert rows[0].host == "192.168.1.100"
     assert rows[0].auth_type == "local-docker-socket"
     assert rows[0].status == "online"

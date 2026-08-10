@@ -131,7 +131,7 @@ watch(() => target.scopeQuery, load)
           <h2 class="panel-title">Engine</h2>
           <StatusBadge status="running" label="已连接" />
         </div>
-        <div class="detail-grid" style="padding-top: 16px">
+        <div class="detail-grid pad-y-12">
           <div>
             <span class="meta-label">版本</span>
             <strong>{{ summary.server_version || '--' }}</strong>
@@ -151,13 +151,13 @@ watch(() => target.scopeQuery, load)
           <h2 class="panel-title">对象入口</h2>
         </div>
         <div class="panel-body">
-          <div class="summary-strip" style="margin-bottom: 0">
+          <div class="summary-strip mb-0">
             <RouterLink class="summary-item" to="/docker/containers"><span>容器</span><strong>{{ summary.containers_running }} 运行 / {{ summary.containers }} 总数</strong></RouterLink>
             <RouterLink class="summary-item" to="/docker/images"><span>镜像</span><strong>{{ summary.images }} 个镜像</strong></RouterLink>
             <RouterLink class="summary-item" to="/docker/volumes"><span>数据卷</span><strong>{{ summary.volumes }} 个数据卷</strong></RouterLink>
             <RouterLink class="summary-item" to="/docker/networks"><span>网络</span><strong>{{ summary.networks }} 个网络</strong></RouterLink>
           </div>
-          <div v-if="stoppedContainers" class="alert alert-warning" style="margin-top: 14px">
+          <div v-if="stoppedContainers" class="alert alert-warning mt-14">
             <AlertTriangle :size="17" />
             <span>{{ stoppedContainers }} 个容器未运行</span>
           </div>

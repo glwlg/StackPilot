@@ -228,7 +228,7 @@ watch(() => target.scopeQuery, () => load())
       </template>
       <div v-if="selected" class="drawer-section">
         <h3 class="drawer-section-title">网络状态</h3>
-        <div class="detail-grid" style="padding: 0">
+        <div class="detail-grid pad-0">
           <div><span class="meta-label">名称</span><strong class="mono text-ellipsis">{{ selected.name }}</strong></div>
           <div><span class="meta-label">连接状态</span><strong>{{ selected.containers > 0 ? `${selected.containers} 个容器连接` : '当前未连接容器' }}</strong></div>
           <div><span class="meta-label">驱动</span><strong>{{ selected.driver }}</strong></div>

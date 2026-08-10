@@ -317,7 +317,7 @@ watch(() => target.scopeQuery, () => load())
           <h2 class="panel-title">项目目录</h2>
           <div class="toolbar">
             <Search :size="16" class="muted" />
-            <input v-model="query" class="input" style="width: 260px" placeholder="搜索项目或服务" />
+            <input v-model="query" class="input w-260" placeholder="搜索项目或服务" />
           </div>
         </div>
         <div v-if="filteredRows.length" class="compose-card-grid">
@@ -414,7 +414,7 @@ watch(() => target.scopeQuery, () => load())
       </div>
       <div v-if="selectedProject" class="drawer-section">
         <h3 class="drawer-section-title">项目状态</h3>
-        <div class="detail-grid" style="padding: 0">
+        <div class="detail-grid pad-0">
           <div><span class="meta-label">容器</span><strong>{{ selectedProject.container_count }}</strong></div>
           <div><span class="meta-label">运行中</span><strong>{{ selectedProject.running_count }}</strong></div>
           <div><span class="meta-label">配置</span><strong>{{ projectConfigLabel(selectedProject) }}</strong></div>
@@ -475,11 +475,11 @@ watch(() => target.scopeQuery, () => load())
       @confirm="deleteComposeProject"
     >
       <div v-if="pendingDeleteProject" class="confirm-fields">
-        <label class="toolbar" style="margin-top: 12px">
+        <label class="toolbar mt-12">
           <input v-model="deleteDeploymentManifest" type="checkbox" />
           <span>同时删除部署清单文件</span>
         </label>
-        <p class="muted" style="margin-top: 8px">数据卷和挂载目录不会被删除。</p>
+        <p class="muted mt-8">数据卷和挂载目录不会被删除。</p>
       </div>
     </ActionConfirmDialog>
     <ComposeLogDrawer

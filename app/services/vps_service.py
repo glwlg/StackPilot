@@ -617,6 +617,20 @@ def run_sing_box_plus_install(server: Any, config: dict[str, Any]) -> dict[str, 
     encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
     remote_script = f"""
 set -eu
+if ! command -v iptables >/dev/null 2>&1; then
+  if command -v apt-get >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y iptables
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y iptables
+  elif command -v yum >/dev/null 2>&1; then
+    yum install -y iptables
+  else
+    echo "未检测到 iptables，且当前系统不支持自动安装" >&2
+    exit 1
+  fi
+fi
 work_dir="/tmp/stackpilot-sing-box-plus"
 script_path="$work_dir/sing-box-plus.sh"
 mkdir -p "$work_dir"

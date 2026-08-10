@@ -1,3 +1,4 @@
+import type { AxiosRequestConfig } from 'axios'
 import { api } from './api'
 import type { AppInstallRecommendation, AppInstance, AppTemplate, BackupRecord, BackupSchedule, ChatOpsResponse, ComposeConfig, ComposeConfigFile, ComposeProjectLogs, CredentialStatus, DockerContainer, DockerNetwork, DockerVolume, OperationRecord, OpsBatch, ServerCapability, SubscriptionRecord, TargetContext, TargetScope, User, VpsBootstrapRequest, VpsBootstrapResult, VpsInstallPlan, VpsInventoryDiff, VpsOperationRecord, VpsServerRecord, VpsSubscriptionUrl } from '@/types'
 
@@ -88,7 +89,7 @@ export const stackpilotApi = {
   networks: (scope?: TargetScope | null) => api.get<DockerNetwork[]>('/docker/networks', { params: targetParams(scope) }).then((r) => r.data),
   removeNetwork: (id: string, scope?: TargetScope | null) => api.delete(`/docker/networks/${encodeURIComponent(id)}`, { params: targetParams(scope) }).then((r) => r.data),
   removeNetworks: (networkIds: string[], scope?: TargetScope | null) => api.delete('/docker/networks', { params: targetParams(scope), data: { network_ids: networkIds } }).then((r) => r.data),
-  composeProjects: (scope?: TargetScope | null) => api.get('/docker/compose-projects', { params: targetParams(scope) }).then((r) => r.data),
+  composeProjects: (scope?: TargetScope | null, config?: AxiosRequestConfig) => api.get('/docker/compose-projects', { ...config, params: targetParams(scope, config?.params) }).then((r) => r.data),
   composeFiles: (name: string, scope?: TargetScope | null) => api.get<ComposeConfigFile[]>(`/docker/compose-projects/${encodeURIComponent(name)}/files`, { params: targetParams(scope) }).then((r) => r.data),
   composeConfig: (name: string, path?: string, scope?: TargetScope | null) => api.get<ComposeConfig>(`/docker/compose-projects/${encodeURIComponent(name)}/config`, { params: targetParams(scope, { path: path || undefined }) }).then((r) => r.data),
   saveComposeConfig: (name: string, payload: { content: string; config_path?: string; baseline_sha256?: string }, scope?: TargetScope | null) =>
@@ -117,8 +118,8 @@ export const stackpilotApi = {
         }),
       })
       .then((r) => r.data),
-  appTemplates: () => api.get<AppTemplate[]>('/marketplace/apps').then((r) => r.data),
-  appTemplate: (key: string) => api.get<AppTemplate>(`/marketplace/apps/${key}`).then((r) => r.data),
+  appTemplates: (config?: AxiosRequestConfig) => api.get<AppTemplate[]>('/marketplace/apps', config).then((r) => r.data),
+  appTemplate: (key: string, config?: AxiosRequestConfig) => api.get<AppTemplate>(`/marketplace/apps/${key}`, config).then((r) => r.data),
   appRecommendation: (key: string, scope: TargetScope) => api.get<AppInstallRecommendation>(`/marketplace/apps/${key}/recommendation`, { params: targetParams(scope) }).then((r) => r.data),
   createAppTemplate: (payload: {
     key: string
@@ -134,12 +135,12 @@ export const stackpilotApi = {
     volumes: string[]
   }) => api.post<AppTemplate>('/marketplace/apps', payload).then((r) => r.data),
   deleteAppTemplate: (key: string) => api.delete(`/marketplace/apps/${encodeURIComponent(key)}`).then((r) => r.data),
-  installApp: (payload: { target_scope: TargetScope; app_key: string; name: string; host_port: number; data_path?: string; data_volume_name?: string }) =>
+  installApp: (payload: { target_scope: TargetScope; app_key: string; name: string; host_port: number; data_path?: string; data_volume_name?: string; environment?: Record<string, string> }) =>
     api.post<{ instance_id?: number; url?: string; operation: OperationRecord }>('/marketplace/install', payload).then((r) => r.data),
-  appOperations: () => api.get<OperationRecord[]>('/marketplace/operations').then((r) => r.data),
-  appOperation: (id: number) => api.get<OperationRecord>(`/marketplace/operations/${id}`).then((r) => r.data),
-  appInstances: () => api.get<AppInstance[]>('/marketplace/instances').then((r) => r.data),
-  updateAppInstance: (id: number) => api.post<{ instance_id: number; operation: OperationRecord }>(`/marketplace/instances/${id}/update`).then((r) => r.data),
+  appOperations: (config?: AxiosRequestConfig) => api.get<OperationRecord[]>('/marketplace/operations', config).then((r) => r.data),
+  appOperation: (id: number, config?: AxiosRequestConfig) => api.get<OperationRecord>(`/marketplace/operations/${id}`, config).then((r) => r.data),
+  appInstances: (config?: AxiosRequestConfig) => api.get<AppInstance[]>('/marketplace/instances', config).then((r) => r.data),
+  updateAppInstance: (id: number, version?: string) => api.post<{ instance_id: number; operation: OperationRecord }>(`/marketplace/instances/${id}/update`, { version }).then((r) => r.data),
   uninstallAppInstance: (id: number, delete_data: boolean) =>
     api.post<{ operation: OperationRecord }>(`/marketplace/instances/${id}/uninstall`, { delete_data }).then((r) => r.data),
   backupAppInstance: (id: number) => api.post<BackupRecord>(`/marketplace/instances/${id}/backup`).then((r) => r.data),

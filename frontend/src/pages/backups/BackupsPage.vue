@@ -335,7 +335,7 @@ onMounted(load)
             <input v-model.number="scheduleForm.interval_minutes" class="input" type="number" min="5" max="10080" />
           </div>
         </div>
-        <button class="btn btn-primary" style="margin-top: 16px" @click="createSchedule"><CalendarPlus :size="17" />创建计划</button>
+        <button class="btn btn-primary mt-16" @click="createSchedule"><CalendarPlus :size="17" />创建计划</button>
       </div>
       <div v-if="schedules.length" class="table-shell">
         <table class="table table-compact">
@@ -370,7 +370,7 @@ onMounted(load)
       @close="closeRestore"
       @confirm="confirmRestore"
     >
-      <div v-if="restorePreview" style="margin-bottom: 18px">
+      <div v-if="restorePreview" class="mb-18">
         <div v-if="restorePreview.target_type === 'sqlite'" class="grid-two">
           <div>
             <div class="muted">备份大小</div>
@@ -383,10 +383,10 @@ onMounted(load)
         </div>
         <div v-else>
           <div class="muted">文件变更</div>
-          <div style="margin-top: 8px">
+          <div class="mt-8">
             备份 {{ restorePreview.backup_file_count }} 个文件，当前 {{ restorePreview.current_file_count }} 个文件。
           </div>
-          <div v-if="restorePreview.changes?.length" class="table-shell" style="max-height: 220px; margin-top: 12px">
+          <div v-if="restorePreview.changes?.length" class="table-shell max-h-220 mt-12">
             <table class="table table-compact">
               <tbody>
                 <tr v-for="item in restorePreview.changes.slice(0, 12)" :key="`${item.change}:${item.path}`">
@@ -396,7 +396,7 @@ onMounted(load)
               </tbody>
             </table>
           </div>
-          <div v-else class="muted" style="margin-top: 12px">未发现文件差异</div>
+          <div v-else class="muted mt-12">未发现文件差异</div>
         </div>
       </div>
     </ActionConfirmDialog>

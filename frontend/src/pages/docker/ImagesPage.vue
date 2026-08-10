@@ -251,7 +251,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="page">
     <PageHeader title="镜像" description="查看 Docker 镜像标签、大小和创建时间。">
-      <input v-model="imageName" class="input" style="width: 280px" placeholder="镜像名，例如 nginx:latest" />
+      <input v-model="imageName" class="input w-280" placeholder="镜像名，例如 nginx:latest" />
       <button class="btn btn-primary" :disabled="!canPreparePull" @click="pendingPull = true"><Download :size="17" />拉取镜像</button>
       <button class="btn" :disabled="loading" @click="() => load()"><RefreshCw :size="17" />刷新</button>
     </PageHeader>
@@ -269,7 +269,7 @@ onBeforeUnmount(() => {
         :elapsed-seconds="elapsedSeconds"
         :current="rows.length || undefined"
       >
-        <div class="scan-steps" style="padding: 12px 0 0">
+        <div class="scan-steps pad-y-12">
           <div class="scan-step" :class="{ 'scan-step-active': loadingImages, 'scan-step-done': !loadingImages && rows.length }">
             <span>镜像清单</span>
             <strong>{{ loadingImages ? '读取中' : rows.length ? `${rows.length} 个镜像` : '未完成' }}</strong>
@@ -325,9 +325,9 @@ onBeforeUnmount(() => {
         <h2 class="panel-title">镜像清单</h2>
         <div class="toolbar">
           <span v-if="rows.length" class="muted">显示 {{ filteredRows.length }} / {{ matchedCount }}</span>
-          <div class="field" style="width: 260px">
+          <div class="field w-260">
             <label>搜索</label>
-            <div class="toolbar" style="gap: 0">
+            <div class="toolbar gap-0">
               <Search :size="16" class="muted" />
               <input v-model="query" class="input" placeholder="标签或镜像 ID" />
             </div>

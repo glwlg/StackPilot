@@ -260,13 +260,13 @@ watch(() => target.scopeQuery, () => load(''))
       <div class="panel-body">
         <div class="tool-groups">
           <div class="toolbar-group">
-            <input v-model="newDirName" class="input" style="max-width: 220px" placeholder="目录名称" />
+            <input v-model="newDirName" class="input max-w-220" placeholder="目录名称" />
             <button class="btn" @click="createDirectory"><FolderPlus :size="17" />新建目录</button>
-            <input ref="uploadInput" type="file" style="display: none" @change="uploadSelected" />
+            <input ref="uploadInput" type="file" class="hidden-input" @change="uploadSelected" />
             <button class="btn" @click="uploadInput?.click()"><Upload :size="17" />上传文件</button>
           </div>
           <div class="toolbar-group">
-            <input v-model="searchQuery" class="input" style="max-width: 240px" placeholder="搜索名称" @keyup.enter="runSearch" />
+            <input v-model="searchQuery" class="input max-w-240" placeholder="搜索名称" @keyup.enter="runSearch" />
             <button class="btn" @click="runSearch"><Search :size="17" />搜索</button>
             <button class="btn" @click="scanLargeFiles"><Search :size="17" />大文件</button>
             <button class="btn" @click="addFavorite"><Star :size="17" />收藏目录</button>
@@ -307,7 +307,7 @@ watch(() => target.scopeQuery, () => load(''))
             <thead><tr><th>名称</th><th>类型</th><th>大小</th><th>更新时间</th><th>操作</th></tr></thead>
             <tbody>
               <tr v-for="entry in listing?.entries || []" :key="entry.path">
-                <td @click="openEntry(entry)" style="cursor: pointer">
+                <td @click="openEntry(entry)" class="cursor-pointer">
                   <span class="toolbar">
                     <Folder v-if="entry.type === 'directory'" :size="16" />
                     <File v-else :size="16" />
@@ -341,7 +341,7 @@ watch(() => target.scopeQuery, () => load(''))
         </div>
         <div class="panel-body">
           <StateBlock v-if="!selectedEntry" title="选择文件或目录" description="选择列表中的对象后，可以查看内容、权限和可用操作。" :icon="File" />
-          <div v-if="selectedEntry" class="toolbar" style="margin-bottom: 12px">
+          <div v-if="selectedEntry" class="toolbar mb-12">
             <button class="btn" @click="pendingAction = 'rename'">重命名</button>
             <button class="btn" @click="pendingAction = 'copy'"><Copy :size="16" />复制</button>
             <button class="btn" @click="pendingAction = 'move'">移动</button>
@@ -350,7 +350,7 @@ watch(() => target.scopeQuery, () => load(''))
             <button v-if="selectedEntry.type === 'file' && selectedEntry.name.endsWith('.zip')" class="btn" @click="pendingAction = 'extract'">解压</button>
             <button class="btn btn-ghost-danger danger-zone" @click="pendingAction = 'delete'"><Trash2 :size="16" />删除</button>
           </div>
-          <div v-if="permissions && selectedEntry" class="alert" style="margin-bottom: 12px">
+          <div v-if="permissions && selectedEntry" class="alert mb-12">
             <strong>权限</strong>
             <span class="mono">{{ permissions.mode_text }} / 0{{ Number(permissions.mode).toString(8) }}</span>
           </div>
@@ -401,15 +401,15 @@ watch(() => target.scopeQuery, () => load(''))
       @close="pendingAction = null"
       @confirm="confirmAction"
     >
-      <div v-if="pendingAction === 'rename'" class="field" style="margin-bottom: 16px">
+      <div v-if="pendingAction === 'rename'" class="field mb-16">
         <label>新名称</label>
         <input v-model="renameName" class="input" />
       </div>
-      <div v-if="pendingAction === 'move' || pendingAction === 'copy'" class="field" style="margin-bottom: 16px">
+      <div v-if="pendingAction === 'move' || pendingAction === 'copy'" class="field mb-16">
         <label>目标目录</label>
         <input v-model="transferDestination" class="input" placeholder="留空表示根目录" />
       </div>
-      <div v-if="pendingAction === 'chmod'" class="field" style="margin-bottom: 16px">
+      <div v-if="pendingAction === 'chmod'" class="field mb-16">
         <label>权限</label>
         <input v-model="modeInput" class="input mono" placeholder="0644" />
       </div>

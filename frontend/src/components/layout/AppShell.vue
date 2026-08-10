@@ -7,7 +7,7 @@ import TargetSelector from '@/components/target/TargetSelector.vue'
   <div class="app-shell">
     <Sidebar />
     <main class="main">
-      <div class="main-topbar">
+      <div class="main-topbar main-topbar-compact">
         <TargetSelector />
       </div>
       <slot />

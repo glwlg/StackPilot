@@ -161,7 +161,7 @@ watch(() => route.hash, () => {
         <div><div class="metric-label">内存</div><div class="metric-value">{{ detail.stats.memory_percent ?? '--' }}%</div><div class="metric-note">{{ formatBytes(detail.stats.memory_usage) }}</div></div>
       </section>
       <section class="metric-card">
-        <div><div class="metric-label">Compose</div><div class="metric-value" style="font-size: 18px">{{ detail.compose_project || '--' }}</div></div>
+        <div><div class="metric-label">Compose</div><div class="metric-value metric-value-sm">{{ detail.compose_project || '--' }}</div></div>
       </section>
     </div>
 

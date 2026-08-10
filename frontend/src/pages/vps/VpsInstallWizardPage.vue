@@ -340,7 +340,7 @@ onMounted(load)
       <section class="panel wizard-config-panel">
         <div class="panel-header">
           <h2 class="panel-title">Sing-Box-Plus 配置</h2>
-          <select class="select" style="max-width: 180px" v-model="config.template">
+          <select class="select max-w-180" v-model="config.template">
             <option value="balanced">推荐组合</option>
             <option value="compatibility">兼容优先</option>
             <option value="performance">性能优先</option>
@@ -457,7 +457,7 @@ onMounted(load)
         <div class="panel-header">
           <h2 class="panel-title">订阅验证</h2>
         </div>
-        <div style="padding: 16px">
+        <div class="pad-16">
           <VpsSubscriptionHealth :server="selected" />
         </div>
       </section>

@@ -22,6 +22,7 @@ const editing = ref<VpsServerRecord | null>(null)
 const deleting = ref<VpsServerRecord | null>(null)
 const showForm = ref(false)
 const loading = ref(false)
+const refreshingAll = ref(false)
 const inventoryLoading = ref(false)
 const inventorySyncing = ref(false)
 const checkingId = ref<number | null>(null)
@@ -111,6 +112,14 @@ function publicSubscription(row: VpsServerRecord | null) {
 function countValue(value: unknown) {
   const count = Number(value)
   return Number.isFinite(count) && count >= 0 ? Math.trunc(count) : null
+}
+
+function loadToneClass(load15m?: string | null) {
+  const value = Number(load15m)
+  if (!Number.isFinite(value)) return ''
+  if (value >= 2) return 'is-danger'
+  if (value >= 1) return 'is-warning'
+  return 'is-ok'
 }
 
 function isWarning(row: VpsServerRecord) {
@@ -244,7 +253,7 @@ function detectedProtocolText(row: VpsServerRecord | null) {
 function nodeTypeTone(node: Record<string, any>) {
   const type = String(node.type || '').toLowerCase()
   if (type.includes('vless') || type.includes('trojan')) return 'cyan'
-  if (type.includes('hysteria') || type.includes('tuic')) return 'green'
+  if (type.includes('hysteria') || type.includes('tuic')) return 'violet'
   if (type.includes('shadow')) return 'amber'
   if (type.includes('vmess') || type.includes('anytls')) return 'blue'
   return 'neutral'
@@ -434,12 +443,30 @@ async function check(row: VpsServerRecord) {
   try {
     const result = await stackpilotApi.checkVpsServer(row.id)
     status.value = String(result.check.summary || `${row.name} 检查完成`)
-    selected.value = result.server
+    if (selected.value?.id === row.id) selected.value = result.server
     await load(false)
   } catch (err) {
     error.value = formatError(err)
   } finally {
     checkingId.value = null
+  }
+}
+
+async function refreshAll() {
+  refreshingAll.value = true
+  error.value = ''
+  status.value = ''
+  try {
+    const results = await Promise.allSettled(rows.value.map((row) => stackpilotApi.checkVpsServer(row.id)))
+    const failed = results.filter((result) => result.status === 'rejected')
+    await load(false)
+    if (failed.length) {
+      error.value = `${rows.value.length - failed.length} 台已刷新，${failed.length} 台刷新失败`
+    } else {
+      status.value = `已刷新 ${rows.value.length} 台服务器的状态和资源使用情况`
+    }
+  } finally {
+    refreshingAll.value = false
   }
 }
 
@@ -532,15 +559,15 @@ onMounted(() => {
           </select>
         </div>
         <div class="vps-header-action-group">
-          <button class="btn" type="button" :disabled="loading" @click="load()">
+          <button class="btn" type="button" :disabled="loading || refreshingAll" @click="refreshAll">
             <RefreshCw :size="17" />
-            刷新
+            {{ refreshingAll ? '刷新中' : '刷新' }}
           </button>
-          <RouterLink class="btn btn-primary" to="/vps/access">
+          <RouterLink class="btn" to="/vps/access">
             <KeyRound :size="17" />
             一键接入
           </RouterLink>
-          <RouterLink class="btn btn-primary" to="/vps/install">
+          <RouterLink class="btn" to="/vps/install">
             <WandSparkles :size="17" />
             网络服务维护
           </RouterLink>
@@ -663,8 +690,8 @@ onMounted(() => {
               </td>
               <td>
                 <div class="vps-resource-stack">
-                  <div class="vps-load-line">
-                    <span>负载</span>
+                  <div class="vps-load-line" :class="loadToneClass(row.load_15m)">
+                    <span>负载 15m</span>
                     <strong class="mono">{{ row.load_15m || '--' }}</strong>
                   </div>
                   <ResourceBar label="内存" :value="row.memory_percent" />
@@ -687,9 +714,9 @@ onMounted(() => {
               <td class="vps-time-cell">{{ formatDate(row.last_checked_at) }}</td>
               <td>
                 <div class="action-cell vps-row-actions">
-                  <button class="btn btn-small" type="button" :disabled="checkingId === row.id" @click="check(row)">
+                  <button class="btn btn-small" type="button" :disabled="refreshingAll || checkingId === row.id" @click="check(row)">
                     <RefreshCw :size="14" />
-                    {{ checkingId === row.id ? '检测中' : '检测' }}
+                    {{ checkingId === row.id ? '刷新中' : '刷新' }}
                   </button>
                   <button class="btn btn-small" type="button" @click="selectRow(row)">
                     <Eye :size="14" />
@@ -737,9 +764,9 @@ onMounted(() => {
             <ResourceBar label="磁盘" :value="row.disk_percent" />
           </div>
           <div class="vps-mobile-actions">
-            <button class="btn btn-small" type="button" :disabled="checkingId === row.id" @click="check(row)">
+            <button class="btn btn-small" type="button" :disabled="refreshingAll || checkingId === row.id" @click="check(row)">
               <RefreshCw :size="14" />
-              {{ checkingId === row.id ? '检测中' : '检测' }}
+              {{ checkingId === row.id ? '刷新中' : '刷新' }}
             </button>
             <button class="btn btn-small" type="button" @click="selectRow(row)">
               <Eye :size="14" />
@@ -847,7 +874,7 @@ onMounted(() => {
       <div v-if="selected && status" class="alert vps-drawer-alert">{{ status }}</div>
       <div v-if="selected" class="drawer-section">
         <h3 class="drawer-section-title">连接与入口</h3>
-        <div class="detail-grid" style="padding: 0">
+        <div class="detail-grid pad-0">
           <div><span class="meta-label">SSH</span><strong>{{ selected.ssh_user }}@{{ selected.host }}:{{ selected.port }}</strong></div>
           <div><span class="meta-label">认证</span><strong>免密 SSH</strong></div>
           <div><span class="meta-label">公开入口</span><strong>{{ selected.public_endpoint || '--' }}</strong></div>
@@ -863,7 +890,7 @@ onMounted(() => {
         <h3 class="drawer-section-title">SSH 凭据</h3>
         <StateBlock v-if="credentialLoading" title="正在读取凭据" description="正在同步 SSH 凭据和主机指纹状态。" />
         <template v-else>
-          <div class="detail-grid" style="padding: 0">
+          <div class="detail-grid pad-0">
             <div><span class="meta-label">凭据状态</span><strong>{{ credentialLabel(credentialStatus?.status) }}</strong></div>
             <div><span class="meta-label">主机指纹状态</span><strong>{{ hostKeyStatusLabel(credentialStatus?.host_key_status) }}</strong></div>
             <div><span class="meta-label">私钥指纹</span><strong class="mono">{{ credentialStatus?.fingerprint || '--' }}</strong></div>
@@ -916,7 +943,7 @@ onMounted(() => {
       </div>
       <div v-if="selected" class="drawer-section">
         <h3 class="drawer-section-title">运行状态</h3>
-        <div class="detail-grid" style="padding: 0">
+        <div class="detail-grid pad-0">
           <div><span class="meta-label">Sing-Box</span><strong>{{ selected.sing_box_version || serviceLabel(selected.sing_box_status) }}</strong></div>
           <div><span class="meta-label">Nginx</span><strong>{{ selected.nginx_version || serviceLabel(selected.nginx_status) }}</strong></div>
           <div><span class="meta-label">证书</span><strong>{{ certificateLabel(selected) }}</strong></div>
@@ -931,9 +958,9 @@ onMounted(() => {
         <p class="muted">{{ selected.notes }}</p>
       </div>
       <template #footer>
-        <button v-if="selected" class="btn" type="button" :disabled="checkingId === selected.id" @click="check(selected)">
+        <button v-if="selected" class="btn" type="button" :disabled="refreshingAll || checkingId === selected.id" @click="check(selected)">
           <RefreshCw :size="16" />
-          {{ checkingId === selected.id ? '检测中' : '自动检测' }}
+          {{ checkingId === selected.id ? '刷新中' : '刷新' }}
         </button>
         <RouterLink v-if="selected" class="btn btn-primary" :to="`/vps/install?server_id=${selected.id}`">
           <WandSparkles :size="16" />

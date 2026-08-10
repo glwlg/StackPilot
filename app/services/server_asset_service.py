@@ -8,7 +8,7 @@ from app.models import Server
 from app.services.capability_service import probe_server_capabilities
 
 LOCAL_HOSTS = {"", "localhost", "127.0.0.1", "::1", "0.0.0.0"}
-CONTROL_PLANE_NAME = "StackPilot 部署机"
+CONTROL_PLANE_NAME = "host"
 CONTROL_PLANE_PROVIDER = "StackPilot"
 CONTROL_PLANE_TAG = "部署机"
 
@@ -47,7 +47,7 @@ async def _find_control_plane_server(session: AsyncSession) -> Server | None:
 def _apply_control_plane_identity(server: Server, host: str) -> None:
     if _should_update_host(server.host, host):
         server.host = host
-    if server.name in {"", "本机服务器", "localhost", "Local Server"}:
+    if server.name in {"", "StackPilot 部署机", "本机服务器", "localhost", "Local Server"}:
         server.name = CONTROL_PLANE_NAME
     server.auth_type = "local-docker-socket"
     server.status = "online"

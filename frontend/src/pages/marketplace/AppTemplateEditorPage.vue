@@ -85,21 +85,21 @@ async function save() {
             <input v-model.number="form.container_port" class="input" type="number" min="1" max="65535" />
           </div>
         </div>
-        <div class="field" style="margin-top: 16px">
+        <div class="field mt-16">
           <label>描述</label>
-          <textarea v-model="form.description" class="textarea" style="min-height: 96px"></textarea>
+          <textarea v-model="form.description" class="textarea min-h-96"></textarea>
         </div>
-        <div class="form-grid" style="margin-top: 16px">
+        <div class="form-grid mt-16">
           <div class="field">
             <label>能力</label>
-            <textarea v-model="form.capabilities" class="textarea" style="min-height: 120px" placeholder="Web 控制台"></textarea>
+            <textarea v-model="form.capabilities" class="textarea min-h-120" placeholder="Web 控制台"></textarea>
           </div>
           <div class="field">
             <label>数据目录</label>
-            <textarea v-model="form.volumes" class="textarea mono" style="min-height: 120px" placeholder="/data"></textarea>
+            <textarea v-model="form.volumes" class="textarea mono min-h-120" placeholder="/data"></textarea>
           </div>
         </div>
-        <button class="btn btn-primary" style="margin-top: 16px" :disabled="saving" @click="save">
+        <button class="btn btn-primary mt-16" :disabled="saving" @click="save">
           <Save :size="17" />
           {{ saving ? '保存中' : '保存模板' }}
         </button>

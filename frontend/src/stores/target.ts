@@ -36,6 +36,10 @@ export const useTargetStore = defineStore('target', () => {
     error.value = ''
     try {
       servers.value = await stackpilotApi.targetServers()
+      if (!scope.value) {
+        const deploymentHost = servers.value.find((server) => server.auth_type === 'local-docker-socket')
+        if (deploymentHost) setScope({ type: 'server', server_id: deploymentHost.id })
+      }
     } catch (err) {
       error.value = err instanceof Error ? err.message : '服务器列表读取失败'
     } finally {

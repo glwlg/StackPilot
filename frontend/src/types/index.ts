@@ -50,6 +50,7 @@ export interface AppTemplate {
   capabilities: string[]
   volumes: string[]
   environment?: Record<string, string>
+  environment_fields?: Array<{ key: string; label: string; type?: 'text' | 'password'; required?: boolean }>
   custom?: boolean
   install_enabled?: boolean
 }

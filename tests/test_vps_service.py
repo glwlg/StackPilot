@@ -952,6 +952,26 @@ def test_sing_box_plus_install_result_omits_success_stdout(monkeypatch, tmp_path
     assert "uuid-secret" not in serialized
 
 
+def test_sing_box_plus_install_installs_iptables_when_missing(monkeypatch, tmp_path):
+    script = tmp_path / "sing-box-plus.sh"
+    script.write_text("#!/usr/bin/env bash\n# ===== 入口 =====\nmenu\n", encoding="utf-8")
+    remote_scripts: list[str] = []
+
+    def fake_run_remote(server, remote_script, timeout):
+        remote_scripts.append(remote_script)
+        return {"returncode": 0, "stdout": "installed\n", "stderr": ""}
+
+    monkeypatch.setattr(vps_service, "resolve_sing_box_plus_script_path", lambda: script)
+    monkeypatch.setattr(vps_service, "_run_remote_shell", fake_run_remote)
+    monkeypatch.setattr(vps_service, "detect_server_state", lambda server: {"status": "available", "summary": "SSH available"})
+
+    result = vps_service.run_sing_box_plus_install(_server(), {"protocols": ["Hysteria2"]})
+
+    assert result["status"] == "success"
+    assert "command -v iptables" in remote_scripts[0]
+    assert "apt-get install -y iptables" in remote_scripts[0]
+
+
 def test_sing_box_plus_install_result_redacts_failed_error_tail(monkeypatch, tmp_path):
     script = tmp_path / "sing-box-plus.sh"
     script.write_text("#!/usr/bin/env bash\n# ===== 入口 =====\nmenu\n", encoding="utf-8")

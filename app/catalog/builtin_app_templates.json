@@ -909,8 +909,8 @@
       "name": "Vaultwarden",
       "category": "身份安全",
       "description": "轻量密码库服务，适合个人和团队密码管理。",
-      "image": "vaultwarden/server:1.31.0",
-      "version": "1.31",
+      "image": "vaultwarden/server:1.37.0",
+      "version": "1.37.0",
       "default_port": 32240,
       "container_port": 80,
       "risk_level": "high",
@@ -922,6 +922,49 @@
       ],
       "volumes": [
         "/data"
+      ],
+      "install_enabled": true
+    },
+    {
+      "key": "bitwarden",
+      "name": "Bitwarden",
+      "category": "身份安全",
+      "description": "Bitwarden 官方轻量自托管密码管理服务。",
+      "image": "ghcr.io/bitwarden/lite:2026.7.0",
+      "version": "2026.7.0",
+      "default_port": 32300,
+      "container_port": 8080,
+      "risk_level": "high",
+      "capabilities": [
+        "密码库",
+        "团队共享",
+        "双因素",
+        "浏览器插件"
+      ],
+      "volumes": [
+        "/etc/bitwarden"
+      ],
+      "environment": {
+        "BW_DB_PROVIDER": "sqlite",
+        "BW_DB_FILE": "/etc/bitwarden/bitwarden.db"
+      },
+      "environment_fields": [
+        {
+          "key": "BW_DOMAIN",
+          "label": "访问域名",
+          "required": true
+        },
+        {
+          "key": "BW_INSTALLATION_ID",
+          "label": "安装 ID",
+          "required": true
+        },
+        {
+          "key": "BW_INSTALLATION_KEY",
+          "label": "安装密钥",
+          "type": "password",
+          "required": true
+        }
       ],
       "install_enabled": true
     },

@@ -1076,6 +1076,8 @@ def recreate_container_with_image(container: Any, image: str | None = None, *, p
         "name": old_name,
         "labels": _labels(attrs),
     }
+    if config.get("Env"):
+        run_kwargs["environment"] = config["Env"]
     ports = _published_ports(attrs)
     volumes = _volume_bindings(attrs)
     restart_policy = host_config.get("RestartPolicy") or {}

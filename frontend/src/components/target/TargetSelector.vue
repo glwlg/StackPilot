@@ -78,6 +78,9 @@ watch(() => store.scopeQuery, syncControlsFromScope)
 onMounted(async () => {
   await store.loadServers()
   if (!store.scope && route.query.target) store.setScope(parseTargetQuery(route.query.target))
+  if (!route.query.target && store.scopeQuery) {
+    await router.replace({ query: { ...route.query, target: store.scopeQuery } })
+  }
   syncControlsFromScope()
 })
 </script>

@@ -29,6 +29,7 @@ const name = ref('')
 const hostPort = ref(32101)
 const dataPath = ref('')
 const dataVolumeName = ref('')
+const environment = ref<Record<string, string>>({})
 const error = ref('')
 const loadingRecommendation = ref(false)
 const submitting = ref(false)
@@ -46,7 +47,8 @@ const installUrl = computed(() => {
   return installResult.value?.url || (typeof resultUrl === 'string' ? resultUrl : '')
 })
 const installDisabled = computed(
-  () => isInstallRunning.value || installSucceeded.value || loadingRecommendation.value || !target.scope || !isInstallable.value || !recommendation.value || !name.value.trim() || !hostPort.value,
+  () => isInstallRunning.value || installSucceeded.value || loadingRecommendation.value || !target.scope || !isInstallable.value || !recommendation.value || !name.value.trim() || !hostPort.value
+    || props.app?.environment_fields?.some((field) => field.required && !environment.value[field.key]?.trim()),
 )
 const pendingInstallSteps = computed<OperationStep[]>(() => {
   const operation = installOperation.value
@@ -110,6 +112,7 @@ async function resetDialog() {
   hostPort.value = app.default_port
   dataPath.value = app.volumes[0] || ''
   dataVolumeName.value = ''
+  environment.value = Object.fromEntries((app.environment_fields || []).map((field) => [field.key, '']))
 
   if (app.install_enabled !== true) return
 
@@ -200,6 +203,7 @@ async function install() {
       host_port: hostPort.value,
       data_path: dataPath.value,
       data_volume_name: dataVolumeName.value,
+      environment: environment.value,
     })
     activeOperation.value = installResult.value.operation
     emit('operationUpdated', installResult.value.operation)
@@ -264,6 +268,20 @@ onUnmounted(clearOperationPoll)
               <div class="field">
                 <label>访问端口</label>
             <input v-model.number="hostPort" class="input" type="number" min="1024" max="65535" :disabled="isInstallRunning || installSucceeded" />
+              </div>
+            </div>
+
+            <div v-if="app.environment_fields?.length" class="form-grid">
+              <div v-for="field in app.environment_fields" :key="field.key" class="field">
+                <label>{{ field.label }}</label>
+                <input
+                  v-model="environment[field.key]"
+                  class="input mono"
+                  :type="field.type || 'text'"
+                  :required="field.required"
+                  :autocomplete="field.type === 'password' ? 'new-password' : 'off'"
+                  :disabled="isInstallRunning || installSucceeded"
+                />
               </div>
             </div>
 

@@ -206,7 +206,7 @@ watch(() => target.scopeQuery, () => load())
       </template>
       <div v-if="selected" class="drawer-section">
         <h3 class="drawer-section-title">挂载与归属</h3>
-        <div class="detail-grid" style="padding: 0">
+        <div class="detail-grid pad-0">
           <div><span class="meta-label">名称</span><strong class="mono text-ellipsis">{{ selected.name }}</strong></div>
           <div><span class="meta-label">挂载状态</span><strong>{{ selected.in_use ? '正在被容器使用' : '当前未挂载容器' }}</strong></div>
           <div><span class="meta-label">挂载点</span><strong class="mono text-ellipsis">{{ selected.mountpoint }}</strong></div>

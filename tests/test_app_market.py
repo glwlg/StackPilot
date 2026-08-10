@@ -43,9 +43,9 @@ def test_uptime_kuma_template_exists():
     assert template["install_enabled"] is True
 
 
-def test_market_contains_100_new_installable_common_templates():
-    assert len(COMMON_APP_TEMPLATES) == 100
-    assert len(APP_TEMPLATES) == 102
+def test_market_contains_101_new_installable_common_templates():
+    assert len(COMMON_APP_TEMPLATES) == 101
+    assert len(APP_TEMPLATES) == 103
     assert all(template["install_enabled"] is True for template in COMMON_APP_TEMPLATES)
 
 
@@ -119,6 +119,14 @@ def test_glances_template_starts_in_web_mode():
     assert template["environment"]["GLANCES_OPT"] == "-w"
 
 
+def test_vaultwarden_template_uses_current_release_and_version_replaces_only_the_tag():
+    template = get_template("vaultwarden")
+
+    assert template["image"] == "vaultwarden/server:1.37.0"
+    assert template["version"] == "1.37.0"
+    assert app_market._image_with_version("registry.example:5000/vaultwarden/server:1.31.0", "1.37.0") == "registry.example:5000/vaultwarden/server:1.37.0"
+
+
 def test_speedtest_tracker_template_generates_laravel_app_key():
     template = get_template("speedtest-tracker")
 
@@ -129,6 +137,16 @@ def test_speedtest_tracker_template_generates_laravel_app_key():
     assert second.startswith("base64:")
     assert first != second
     assert len(base64.b64decode(first.removeprefix("base64:"), validate=True)) == 32
+
+
+def test_bitwarden_template_requires_official_installation_credentials():
+    template = get_template("bitwarden")
+
+    assert template["image"] == "ghcr.io/bitwarden/lite:2026.7.0"
+    assert template["environment"] == {"BW_DB_PROVIDER": "sqlite", "BW_DB_FILE": "/etc/bitwarden/bitwarden.db"}
+    assert [field["key"] for field in template["environment_fields"]] == ["BW_DOMAIN", "BW_INSTALLATION_ID", "BW_INSTALLATION_KEY"]
+    with pytest.raises(HTTPException, match="访问域名"):
+        app_market._install_environment(template, {})
 
 
 def test_manifest_loader_rejects_templates_without_install_enabled(tmp_path):

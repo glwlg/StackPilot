@@ -55,7 +55,7 @@ function targetName(row: { server_id: number; result: Record<string, unknown> })
         <div class="panel-body">
           <div class="field">
             <label>命令</label>
-            <textarea v-model="command" class="textarea mono" style="min-height: 88px" placeholder="uptime"></textarea>
+            <textarea v-model="command" class="textarea mono min-h-88" placeholder="uptime"></textarea>
           </div>
           <button class="btn btn-primary" type="button" :disabled="running || !command.trim()" @click="runBroadcast">
             <Send :size="17" />

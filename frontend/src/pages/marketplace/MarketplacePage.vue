@@ -11,7 +11,6 @@ import {
   Gauge,
   Layers,
   Package,
-  PackageCheck,
   PackageSearch,
   PlayCircle,
   Plus,
@@ -23,6 +22,7 @@ import {
 import AppInstallDialog from '@/components/marketplace/AppInstallDialog.vue'
 import BrandLogo from '@/components/marketplace/BrandLogo.vue'
 import ActionConfirmDialog from '@/components/shared/ActionConfirmDialog.vue'
+import PageHeader from '@/components/shared/PageHeader.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
 import { useRouteQueryState } from '@/composables/useRouteQueryState'
 import { stackpilotApi } from '@/services/stackpilot'
@@ -139,7 +139,11 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [templates, appInstances, appOperationRows] = await Promise.all([stackpilotApi.appTemplates(), stackpilotApi.appInstances(), stackpilotApi.appOperations()])
+    const [templates, appInstances, appOperationRows] = await Promise.all([
+      stackpilotApi.appTemplates({ skipGlobalError: true }),
+      stackpilotApi.appInstances({ skipGlobalError: true }),
+      stackpilotApi.appOperations({ skipGlobalError: true })
+    ])
     apps.value = templates
     instances.value = appInstances
     syncActiveOperations(appOperationRows)
@@ -151,7 +155,10 @@ async function load() {
 }
 
 async function refreshMarketplaceData() {
-  const [templates, appInstances] = await Promise.all([stackpilotApi.appTemplates(), stackpilotApi.appInstances()])
+  const [templates, appInstances] = await Promise.all([
+    stackpilotApi.appTemplates({ skipGlobalError: true }),
+    stackpilotApi.appInstances({ skipGlobalError: true })
+  ])
   apps.value = templates
   instances.value = appInstances
 }
@@ -195,13 +202,13 @@ function syncActiveOperations(activeRows: OperationRecord[], completedRows: Oper
 
 async function refreshOperations() {
   const previousActive = operations.value.filter(isActiveOperation)
-  const activeRows = await stackpilotApi.appOperations()
+  const activeRows = await stackpilotApi.appOperations({ skipGlobalError: true })
   const activeIds = new Set(activeRows.map(operationId))
   const missingRows = previousActive.filter((row) => !activeIds.has(operationId(row)))
   const completedRows = (
     await Promise.all(
       missingRows.map((row) =>
-        stackpilotApi.appOperation(row.id).catch(() => null),
+        stackpilotApi.appOperation(row.id, { skipGlobalError: true }).catch(() => null),
       ),
     )
   ).filter((row): row is OperationRecord => Boolean(row))
@@ -240,9 +247,26 @@ function shortPortText(app: AppTemplate) {
 function instanceStatusLabel(app: AppTemplate) {
   const instance = installedInstance(app)
   if (!instance) return ''
-  if (instance.status === 'running' || instance.container?.state === 'running') return '运行中'
-  if (instance.status === 'exited' || instance.container?.state === 'exited') return '已停止'
+  const state = (instance.status || '').toLowerCase()
+  const containerState = (instance.container?.state || '').toLowerCase()
+  const states = [state, containerState]
+  if (states.includes('running')) return '运行中'
+  if (states.includes('exited') || states.includes('stopped')) return '已停止'
+  if (states.includes('missing')) return '已丢失'
+  if (states.includes('error') || states.includes('failed')) return '错误'
   return instance.status || '已登记'
+}
+
+function instanceStatusClass(app: AppTemplate) {
+  const instance = installedInstance(app)
+  if (!instance) return 'status-unknown'
+  const state = (instance.status || '').toLowerCase()
+  const containerState = (instance.container?.state || '').toLowerCase()
+  const states = [state, containerState]
+  if (states.includes('running')) return 'status-running'
+  if (states.some((value) => ['exited', 'stopped'].includes(value))) return 'status-stopped'
+  if (states.some((value) => ['missing', 'error', 'failed'].includes(value))) return 'status-error'
+  return 'status-unknown'
 }
 
 function categoryLabel(value: string) {
@@ -390,35 +414,30 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="page marketplace-page marketplace-launchpad">
-    <header class="marketplace-topbar">
-      <div class="marketplace-brandline">
-        <span class="marketplace-brandmark"><PackageCheck :size="24" /></span>
-        <h1>应用市场</h1>
-      </div>
-      <div class="marketplace-commandbar">
-        <label class="marketplace-search" aria-label="搜索应用">
-          <Search :size="18" />
-          <input v-model="query" aria-label="搜索应用" placeholder="搜索应用名称、功能或关键词" />
-        </label>
-        <button class="marketplace-refresh" :disabled="loading" type="button" @click="load"><RefreshCw :size="18" />刷新</button>
-      </div>
-    </header>
+  <section class="page marketplace-page">
+    <PageHeader title="应用市场" description="发现、部署并管理服务器应用。">
+      <label class="marketplace-search" aria-label="搜索应用">
+        <Search :size="16" />
+        <input v-model="query" aria-label="搜索应用" placeholder="搜索应用名称、功能或关键词" />
+      </label>
+      <RouterLink class="btn" to="/marketplace/templates/new"><Plus :size="16" />自定义模板</RouterLink>
+      <button class="btn" :disabled="loading" type="button" @click="load"><RefreshCw :size="16" />刷新</button>
+    </PageHeader>
 
     <div class="marketplace-body">
       <div class="marketplace-maincolumn">
         <div v-if="error" class="alert alert-danger">{{ error }}</div>
-        <div class="alert">
+        <div class="alert overview-target-alert">
           <strong>安装目标</strong>
           <span>{{ target.targetLabel }}</span>
         </div>
         <StateBlock v-if="loading && !apps.length" title="正在读取应用市场" description="正在加载模板、安装状态和实例登记。" />
 
-        <section v-if="recommendedApps.length" class="marketplace-block">
-          <div class="marketplace-block-title">
-            <span><PlayCircle :size="18" />推荐安装</span>
-            <RouterLink class="marketplace-subtle-link" to="/marketplace/templates/new"><Plus :size="16" />自定义模板</RouterLink>
+        <section v-if="recommendedApps.length" class="panel marketplace-block">
+          <div class="panel-header">
+            <h2 class="panel-title"><PlayCircle :size="16" />推荐安装</h2>
           </div>
+          <div class="panel-body">
           <div class="recommended-rail">
             <article v-for="app in recommendedApps" :key="app.key" class="recommended-card">
               <div class="recommended-main">
@@ -429,10 +448,11 @@ onUnmounted(() => {
                 </div>
               </div>
               <div class="recommended-meta">
-                <span class="port-pill">{{ shortPortText(app) }}</span>
+                <span class="port-pill">端口: {{ shortPortText(app) }}</span>
               </div>
-              <button class="marketplace-action marketplace-action-dark" type="button" @click="requestInstall(app)">安装</button>
+              <button class="btn btn-primary" type="button" @click="requestInstall(app)">安装</button>
             </article>
+          </div>
           </div>
         </section>
 
@@ -475,13 +495,13 @@ onUnmounted(() => {
               <span class="mono marketplace-port">{{ shortPortText(app) }}</span>
               <span class="marketplace-description">{{ app.capabilities.slice(0, 3).join('、') || app.image }}</span>
               <div class="marketplace-row-actions">
-                <a v-if="instanceUrl(app)" class="marketplace-action marketplace-action-light" :href="instanceUrl(app)" target="_blank" rel="noreferrer"><ExternalLink :size="15" />打开</a>
-                <RouterLink v-if="installed(app)" class="marketplace-action marketplace-action-light" to="/marketplace/instances">实例详情</RouterLink>
-                <button v-else-if="isInstallable(app)" class="marketplace-action marketplace-action-dark" type="button" @click="requestInstall(app)">
+                <a v-if="instanceUrl(app)" class="btn" :href="instanceUrl(app)" target="_blank" rel="noreferrer"><ExternalLink :size="15" />打开</a>
+                <RouterLink v-if="installed(app)" class="btn" to="/marketplace/instances">实例详情</RouterLink>
+                <button v-else-if="isInstallable(app)" class="btn btn-primary" type="button" @click="requestInstall(app)">
                   <Download :size="15" />
                   安装
                 </button>
-                <button v-if="app.custom" class="marketplace-action marketplace-action-danger" type="button" @click="deleting = app"><Trash2 :size="15" />删除</button>
+                <button v-if="app.custom" class="btn btn-ghost-danger" type="button" @click="deleting = app"><Trash2 :size="15" />删除</button>
               </div>
             </article>
           </div>
@@ -494,7 +514,7 @@ onUnmounted(() => {
             </div>
           </div>
           <StateBlock v-if="!loading && !apps.length && !error" title="暂无应用模板" description="当前没有可安装模板。可以创建自定义模板。" :icon="Layers">
-            <RouterLink class="marketplace-action marketplace-action-dark" to="/marketplace/templates/new">自定义模板</RouterLink>
+            <RouterLink class="btn btn-primary" to="/marketplace/templates/new">自定义模板</RouterLink>
           </StateBlock>
           <StateBlock v-else-if="apps.length && !filteredApps.length" title="没有匹配的应用" description="调整搜索关键词或分类后再试。" />
         </section>
@@ -537,10 +557,10 @@ onUnmounted(() => {
                 <strong>{{ app.name }}</strong>
                 <span>{{ installedInstance(app)?.host_port || shortPortText(app) }}</span>
               </div>
-              <span class="running-dot"></span>
-              <span class="installed-status">{{ instanceStatusLabel(app) }}</span>
-              <a v-if="instanceUrl(app)" class="mini-button" :href="instanceUrl(app)" target="_blank" rel="noreferrer">打开</a>
-              <RouterLink v-else class="mini-button" to="/marketplace/instances">实例</RouterLink>
+              <span class="running-dot" :class="instanceStatusClass(app)"></span>
+              <span class="installed-status" :class="instanceStatusClass(app)">{{ instanceStatusLabel(app) }}</span>
+              <a v-if="instanceUrl(app)" class="btn mini-button" :href="instanceUrl(app)" target="_blank" rel="noreferrer">打开</a>
+              <RouterLink v-else class="btn mini-button" to="/marketplace/instances">实例</RouterLink>
             </article>
           </div>
           <div v-else class="side-empty">暂无已安装应用</div>

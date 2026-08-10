@@ -161,7 +161,7 @@ onMounted(load)
             <input v-model="url" class="input" placeholder="https://example.com/sub/..." />
           </div>
         </div>
-        <button class="btn btn-primary" style="margin-top: 16px" type="button" @click="save">
+        <button class="btn btn-primary mt-16" type="button" @click="save">
           <Plus v-if="!editing" :size="17" />
           <Pencil v-else :size="17" />
           {{ editing ? '保存入口' : '添加入口' }}
@@ -205,7 +205,7 @@ onMounted(load)
             </button>
           </div>
           <div v-if="expandedId === row.id" class="object-expanded">
-            <div class="detail-grid" style="flex: 1; padding: 0">
+            <div class="detail-grid flex-1 pad-0">
               <div>
                 <span class="meta-label">响应</span>
                 <strong>{{ responseSummary(row) }}</strong>

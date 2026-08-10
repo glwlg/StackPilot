@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import {
   Archive,
   Bot,
@@ -72,6 +72,12 @@ const navGroups = [
   },
 ]
 
+const userLabel = computed(() => auth.user?.display_name || auth.user?.email || '用户')
+const userInitial = computed(() => {
+  const label = String(userLabel.value || 'S').trim()
+  return label.slice(0, 1).toUpperCase()
+})
+
 function currentNavTarget() {
   const items = navGroups.flatMap((group) => group.items).sort((left, right) => right.to.length - left.to.length)
   return items.find((item) => route.path === item.to || route.path.startsWith(`${item.to}/`))?.to || '/overview'
@@ -98,7 +104,7 @@ onMounted(scrollCurrentNavIntoView)
   <aside class="sidebar">
     <RouterLink class="brand" to="/overview">
       <div class="brand-mark">
-        <ShieldCheck :size="21" />
+        <ShieldCheck :size="18" />
       </div>
       <div class="brand-title">
         <strong>StackPilot</strong>
@@ -110,7 +116,7 @@ onMounted(scrollCurrentNavIntoView)
       <template v-for="group in navGroups" :key="group.label">
         <div class="nav-section">{{ group.label }}</div>
         <RouterLink v-for="item in group.items" :key="item.to" class="nav-link" :data-nav-to="item.to" :to="item.to">
-          <component :is="item.icon" :size="18" />
+          <component :is="item.icon" :size="16" />
           <span>{{ item.label }}</span>
         </RouterLink>
       </template>
@@ -118,11 +124,11 @@ onMounted(scrollCurrentNavIntoView)
 
     <div class="sidebar-footer">
       <div class="user-box">
-        <Server :size="18" />
-        <span>{{ auth.user?.display_name || auth.user?.email }}</span>
+        <div class="user-avatar">{{ userInitial }}</div>
+        <span :title="userLabel">{{ userLabel }}</span>
       </div>
       <button class="btn" type="button" style="width: 100%" @click="logout">
-        <LogOut :size="17" />
+        <LogOut :size="15" />
         退出登录
       </button>
     </div>

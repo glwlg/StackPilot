@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { FileText, RefreshCw, Search, Terminal } from 'lucide-vue-next'
+import ActionMenu from '@/components/shared/ActionMenu.vue'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import EmptyState from '@/components/shared/EmptyState.vue'
@@ -204,6 +205,13 @@ function resourceWidth(value?: number | null) {
   return Math.max(0, Math.min(100, value))
 }
 
+function resourceTone(value?: number | null) {
+  if (value == null) return 'ok'
+  if (value >= 90) return 'danger'
+  if (value >= 75) return 'warning'
+  return 'ok'
+}
+
 function clearRouteFilters() {
   composeFilter.value = ''
   statusFilter.value = 'all'
@@ -320,24 +328,38 @@ onBeforeUnmount(stopScanTimer)
                 </div>
               </div>
             </div>
-            <div class="object-meta">
+            <div class="object-meta object-meta-resource">
               <span class="meta-label">资源</span>
               <div v-if="container.stats.cpu_percent != null || container.stats.memory_percent != null" class="resource-signal">
                 <div class="resource-signal-line">
-                  <span>CPU {{ statsText(container.stats.cpu_percent) }}</span>
-                  <span class="resource-signal-track"><span class="resource-signal-fill" :style="{ width: `${resourceWidth(container.stats.cpu_percent)}%` }" /></span>
+                  <span>CPU</span>
+                  <strong class="mono">{{ statsText(container.stats.cpu_percent) }}</strong>
+                  <span class="resource-signal-track">
+                    <span
+                      class="resource-signal-fill"
+                      :class="`resource-${resourceTone(container.stats.cpu_percent)}`"
+                      :style="{ width: `${resourceWidth(container.stats.cpu_percent)}%` }"
+                    />
+                  </span>
                 </div>
                 <div class="resource-signal-line">
-                  <span>内存 {{ statsText(container.stats.memory_percent) }}</span>
-                  <span class="resource-signal-track"><span class="resource-signal-fill" :style="{ width: `${resourceWidth(container.stats.memory_percent)}%` }" /></span>
+                  <span>内存</span>
+                  <strong class="mono">{{ statsText(container.stats.memory_percent) }}</strong>
+                  <span class="resource-signal-track">
+                    <span
+                      class="resource-signal-fill"
+                      :class="`resource-${resourceTone(container.stats.memory_percent)}`"
+                      :style="{ width: `${resourceWidth(container.stats.memory_percent)}%` }"
+                    />
+                  </span>
                 </div>
-                <span v-if="container.stats.memory_usage" class="muted">{{ formatBytes(container.stats.memory_usage) }}</span>
+                <span v-if="container.stats.memory_usage" class="muted resource-signal-detail">{{ formatBytes(container.stats.memory_usage) }}</span>
               </div>
               <strong v-else class="resource-signal-muted">{{ statsState(container) }}</strong>
             </div>
             <div class="object-meta">
               <span class="meta-label">端口</span>
-              <div v-if="portChips(container).length" class="chip-list">
+              <div v-if="portChips(container).length" class="chip-list chip-list-compact">
                 <span v-for="port in portChips(container)" :key="`${container.id}:${port}`" class="chip mono">{{ port }}</span>
               </div>
               <strong v-else class="muted">{{ hostPorts(container) }}</strong>
@@ -346,10 +368,12 @@ onBeforeUnmount(stopScanTimer)
               <span class="meta-label">服务</span>
               <strong class="text-ellipsis">{{ container.compose_service || '独立容器' }}</strong>
             </div>
-            <div class="object-actions">
-              <RouterLink class="btn" :to="`/docker/containers/${container.id}`">详情</RouterLink>
-              <RouterLink class="btn" :to="`/docker/containers/${container.id}#logs`"><FileText :size="16" />日志</RouterLink>
-              <RouterLink v-if="container.status === 'running'" class="btn" :to="`/docker/containers/${container.id}/terminal`"><Terminal :size="16" />终端</RouterLink>
+            <div class="object-actions object-actions-sticky">
+              <RouterLink class="btn btn-small" :to="`/docker/containers/${container.id}`">详情</RouterLink>
+              <ActionMenu label="更多">
+                <RouterLink class="btn" :to="`/docker/containers/${container.id}#logs`"><FileText :size="15" />日志</RouterLink>
+                <RouterLink v-if="container.status === 'running'" class="btn" :to="`/docker/containers/${container.id}/terminal`"><Terminal :size="15" />终端</RouterLink>
+              </ActionMenu>
             </div>
           </article>
         </section>

@@ -35,6 +35,7 @@ from app.services.task_service import create_task, set_task_state, step
 BUILTIN_APP_SOURCE_PATH = Path(__file__).resolve().parents[1] / "catalog" / "builtin_app_templates.json"
 LEGACY_BUILTIN_APP_KEYS = {"uptime-kuma", "glances"}
 GENERATE_LARAVEL_APP_KEY = "$STACKPILOT_GENERATE_LARAVEL_APP_KEY"
+IMAGE_TAG_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$")
 REQUIRED_TEMPLATE_FIELDS = {
     "key",
     "name",
@@ -112,6 +113,13 @@ def _normalize_source_template(template: Any, path: Path, index: int) -> dict[st
     if not isinstance(environment, dict):
         raise RuntimeError(f"应用源模板 environment 必须是对象：{path}#{index}")
     normalized["environment"] = {str(key).strip(): str(value) for key, value in environment.items() if str(key).strip()}
+    environment_fields = normalized.get("environment_fields") or []
+    if not isinstance(environment_fields, list):
+        raise RuntimeError(f"应用源模板 environment_fields 必须是数组：{path}#{index}")
+    for field in environment_fields:
+        if not isinstance(field, dict) or not all(isinstance(field.get(key), str) and field[key].strip() for key in ("key", "label")):
+            raise RuntimeError(f"应用源模板环境变量字段无效：{path}#{index}")
+    normalized["environment_fields"] = environment_fields
     return normalized
 
 
@@ -180,12 +188,18 @@ def _project_name(app_key: str) -> str:
     return f"stackpilot-app-{app_key}"
 
 
-def _write_compose_file(install_dir: Path, template: dict[str, Any], project: str, host_port: int, volume_mounts: list[dict[str, str]]) -> Path:
+def _write_compose_file(
+    install_dir: Path,
+    template: dict[str, Any],
+    project: str,
+    host_port: int,
+    volume_mounts: list[dict[str, str]],
+    environment: dict[str, str],
+) -> Path:
     install_dir.mkdir(parents=True, exist_ok=True)
     compose_path = install_dir / "compose.yml"
     volume_lines = "\n".join(f"      - {item['name']}:{item['path']}" for item in volume_mounts) or "      []"
     volume_defs = "\n".join(f"  {item['name']}:\n    name: {item['name']}" for item in volume_mounts)
-    environment = _template_environment(template)
     environment_lines = ""
     if environment:
         env_body = "\n".join(f"      {key}: {json.dumps(value, ensure_ascii=False)}" for key, value in environment.items())
@@ -232,6 +246,18 @@ def _template_environment(template: dict[str, Any]) -> dict[str, str]:
             value = f"base64:{base64.b64encode(secrets.token_bytes(32)).decode('ascii')}"
         resolved[key] = value
     return resolved
+
+
+def _install_environment(template: dict[str, Any], supplied: dict[str, str] | None) -> dict[str, str]:
+    fields = template.get("environment_fields") or []
+    supplied = supplied or {}
+    allowed = {str(field["key"]) for field in fields}
+    if unexpected := set(supplied) - allowed:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"不支持的环境变量：{', '.join(sorted(unexpected))}")
+    missing = [str(field["label"]) for field in fields if field.get("required") and not str(supplied.get(str(field["key"])) or "").strip()]
+    if missing:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"请填写：{'、'.join(missing)}")
+    return {**_template_environment(template), **{key: str(value).strip() for key, value in supplied.items()}}
 
 
 def _container_log_tail(client: docker.DockerClient | None, container_name: str, *, lines: int = 80) -> str:
@@ -325,10 +351,12 @@ async def queue_app_install(
     host_port: int,
     data_path: str = "",
     data_volume_name: str = "",
+    environment: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     template = await get_template(session, app_key)
     if not template_install_enabled(template):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="该应用当前不可安装")
+    _install_environment(template, environment)
     if host_port < 1024 or host_port > 65535:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="端口必须在 1024 到 65535 之间")
     project = _project_name(app_key)
@@ -373,6 +401,7 @@ async def run_app_install_task(task_id: int, payload: dict[str, Any]) -> None:
                 host_port=int(payload.get("host_port") or 0),
                 data_path=str(payload.get("data_path") or ""),
                 data_volume_name=str(payload.get("data_volume_name") or ""),
+                environment=payload.get("environment") if isinstance(payload.get("environment"), dict) else {},
                 task=task,
             )
         except HTTPException as exc:
@@ -392,6 +421,7 @@ async def install_app(
     host_port: int,
     data_path: str = "",
     data_volume_name: str = "",
+    environment: dict[str, str] | None = None,
     task: OpsTask | None = None,
 ) -> dict[str, Any]:
     template = await get_template(session, app_key)
@@ -399,6 +429,7 @@ async def install_app(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请选择目标服务器")
     if not template_install_enabled(template):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="该应用当前不可安装")
+    resolved_environment = _install_environment(template, environment)
     if host_port < 1024 or host_port > 65535:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="端口必须在 1024 到 65535 之间")
     project = _project_name(app_key)
@@ -426,7 +457,7 @@ async def install_app(
         failed = "；".join(item["detail"] for item in dependency_result["checks"] if item["status"] != "ok")
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"安装依赖检查未通过：{failed}")
     install_dir = Path(settings.managed_apps_dir) / project
-    compose_path = _write_compose_file(install_dir, template, project, host_port, volume_mounts)
+    compose_path = _write_compose_file(install_dir, template, project, host_port, volume_mounts, resolved_environment)
 
     if task is None:
         task = await create_task(
@@ -483,7 +514,7 @@ async def install_app(
             pass
 
         volumes = {volume.name: {"bind": mount["path"], "mode": "rw"} for volume, mount in zip(docker_volumes, volume_mounts)}
-        environment = _template_environment(template)
+        environment = resolved_environment
         container = await run_in_threadpool(
             client.containers.run,
             template["image"],
@@ -520,7 +551,7 @@ async def install_app(
                 "volume": docker_volumes[0].name if docker_volumes else "",
                 "volumes": [volume.name for volume in docker_volumes],
                 "data_path": volume_mounts[0]["path"] if volume_mounts else "",
-                "environment": environment,
+                "environment": {key: value for key, value in environment.items() if key not in {str(field["key"]) for field in template.get("environment_fields") or []}},
                 "dependency_check": dependency_result,
             },
         )
@@ -560,10 +591,27 @@ async def install_app(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"安装失败：{failure_detail}{cleanup_detail}") from exc
 
 
-async def update_instance(session: AsyncSession, instance: AppInstance) -> dict[str, Any]:
+def _image_with_version(image: str, version: str) -> str:
+    if not IMAGE_TAG_PATTERN.fullmatch(version):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="镜像版本格式无效")
+    repository = image.split("@", 1)[0]
+    last_slash = repository.rfind("/")
+    last_colon = repository.rfind(":")
+    if last_colon > last_slash:
+        repository = repository[:last_colon]
+    return f"{repository}:{version}"
+
+
+async def update_instance(session: AsyncSession, instance: AppInstance, *, version: str | None = None) -> dict[str, Any]:
+    config = dict(instance.config or {})
+    current_image = str(config.get("image") or "")
+    if not current_image:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="应用实例缺少镜像信息")
+    target_version = version.strip() if version else ""
+    image = _image_with_version(current_image, target_version) if target_version else current_image
     task = await create_task(
         session,
-        title=f"更新 {instance.name}",
+        title=f"更新 {instance.name}" + (f" 至 {target_version}" if target_version else ""),
         task_type="app_update",
         source="marketplace",
         risk_level="medium",
@@ -578,9 +626,6 @@ async def update_instance(session: AsyncSession, instance: AppInstance) -> dict[
     steps: list[dict[str, Any]] = []
     try:
         client = await run_in_threadpool(get_docker_client)
-        image = str(instance.config.get("image") or "")
-        if not image:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="应用实例缺少镜像信息")
         await run_in_threadpool(client.images.pull, image)
         steps.append(step("拉取应用镜像", "done", image))
         if not instance.container_name:
@@ -593,6 +638,11 @@ async def update_instance(session: AsyncSession, instance: AppInstance) -> dict[
             health_detail = await _wait_for_http(instance.url)
         steps.append(step("执行健康检查", "done", health_detail))
         instance.status = "running"
+        instance.config = {**config, "image": image}
+        if target_version:
+            instance.version = target_version
+        session.add(instance)
+        await session.flush()
         await set_task_state(
             session,
             task,

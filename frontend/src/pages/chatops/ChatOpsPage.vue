@@ -178,14 +178,14 @@ async function approveConfirmation(confirmation: ChatOpsConfirmation) {
         </div>
       </div>
       <div class="command-composer">
-        <div class="chip-list" style="margin-bottom: 12px">
+        <div class="chip-list mb-12">
           <button v-for="item in examples" :key="item" class="chip" type="button" @click="message = item">{{ item }}</button>
         </div>
         <div class="field">
           <label>运维目标</label>
-          <textarea v-model="message" class="textarea" style="min-height: 110px" @keydown.ctrl.enter.prevent="send"></textarea>
+          <textarea v-model="message" class="textarea min-h-110" @keydown.ctrl.enter.prevent="send"></textarea>
         </div>
-        <button class="btn btn-primary" style="margin-top: 12px" :disabled="sending" @click="send">
+        <button class="btn btn-primary mt-12" :disabled="sending" @click="send">
           <Send :size="17" />
           {{ sending ? '执行中' : '发送' }}
         </button>
