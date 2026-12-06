@@ -1,7 +1,7 @@
+import asyncio
 import base64
 import binascii
 import re
-from datetime import datetime
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.core.database import get_session
 from app.core.deps import get_current_user, require_admin
-from app.models import Plugin, Subscription
+from app.models import Plugin, Subscription, utcnow
 
 router = APIRouter(prefix="/plugins", tags=["plugins"], dependencies=[Depends(get_current_user)])
 
@@ -136,7 +136,7 @@ async def check_subscription(subscription_id: int, session: AsyncSession = Depen
         item.status = "unavailable"
         item.node_count = 0
         item.check_result = {"summary": "入口检查失败", "error": str(exc)}
-    item.last_checked_at = datetime.utcnow()
+    item.last_checked_at = utcnow()
     session.add(item)
     await session.flush()
     await session.refresh(item)
@@ -180,12 +180,18 @@ async def _check_origin(client: httpx.AsyncClient, subscription_url: str) -> dic
         return {"status": "unchecked", "summary": "入口地址不是 HTTP"}
     origin = f"{parsed.scheme}://{parsed.netloc}"
     checks: dict[str, Any] = {"origin": origin}
-    for key, path in (("home", "/"), ("robots", "/robots.txt"), ("sub_probe", "/sub/test"), ("proxy_probe", "/proxy/test")):
+
+    async def probe_path(path: str) -> dict[str, Any]:
         try:
             response = await client.get(urljoin(origin, path))
-            checks[key] = {"status_code": response.status_code, "bytes": len(response.content)}
+            return {"status_code": response.status_code, "bytes": len(response.content)}
         except httpx.HTTPError as exc:
-            checks[key] = {"error": str(exc)}
+            return {"error": str(exc)}
+
+    probe_targets = (("home", "/"), ("robots", "/robots.txt"), ("sub_probe", "/sub/test"), ("proxy_probe", "/proxy/test"))
+    results = await asyncio.gather(*(probe_path(path) for _key, path in probe_targets))
+    for (key, _path), result in zip(probe_targets, results):
+        checks[key] = result
     sensitive_paths_hidden = all(
         checks.get(key, {}).get("status_code") == 404 for key in ("sub_probe", "proxy_probe")
     )

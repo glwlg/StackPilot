@@ -44,7 +44,7 @@ const diffRows = computed(() => buildLineDiff(originalContent.value, content.val
 const visibleDiffRows = computed(() => diffRows.value.slice(0, 220))
 const hiddenDiffRows = computed(() => Math.max(0, diffRows.value.length - visibleDiffRows.value.length))
 const diffSummary = computed(() => summarizeDiff(originalContent.value, content.value))
-const validation = computed(() => validateComposeContent(content.value))
+const validation = computed(() => validateComposeContent(content.value, Boolean(config.value?.managed_instance_id)))
 const selectedFile = computed(() => {
   const loadedFile = config.value?.file
   if (loadedFile) return loadedFile
@@ -111,7 +111,7 @@ const publishBlockedReason = computed(() => {
   return ''
 })
 const saveConfirmMessage = computed(() =>
-  `项目：${projectName.value}。路径：${currentConfigPath.value || '未加载'}。${diffSummary.value.summary}。${validation.value.summary}。${backupNotice.value}`,
+  `项目：${projectName.value}。路径：${currentConfigPath.value || '未加载'}。${diffSummary.value.summary}。${validation.value.summary}。${backupNotice.value}${config.value?.managed_instance_id ? '此文件可能被其他项目使用，保存会影响所有使用它的项目。' : ''}`,
 )
 const publishConfirmMessage = computed(() => {
   const serviceText = `${serviceCount.value || validation.value.service_count} 个服务`
@@ -163,7 +163,9 @@ async function submitSave() {
     const result = await saveCurrentConfig()
     confirming.value = false
     await load()
-    notice.value = `配置已保存，备份路径：${result.backup_path}`
+    notice.value = config.value?.managed_instance_id
+      ? `配置已保存，备份路径：${result.backup_path}。请返回应用实例检查并应用完整配置。`
+      : `配置已保存，备份路径：${result.backup_path}`
   } catch (err) {
     error.value = formatError(err)
   } finally {
@@ -295,15 +297,15 @@ function commonSuffixLength(left: string[], right: string[], prefix: number) {
   return count
 }
 
-function validateComposeContent(value: string) {
+function validateComposeContent(value: string, partial = false) {
   const lines = splitLines(value)
   const issues: string[] = []
   const warnings: string[] = []
   if (!value.trim()) issues.push('配置内容不能为空')
   if (lines.some((line) => leadingWhitespace(line).includes('\t'))) issues.push('缩进不能使用 Tab')
   const services = composeServiceNames(lines)
-  if (!lines.some((line) => /^\s*services\s*:\s*(?:#.*)?$/.test(line))) issues.push('缺少 services 配置段')
-  else if (!services.length) issues.push('services 配置段下未识别到服务')
+  if (!partial && !lines.some((line) => /^\s*services\s*:\s*(?:#.*)?$/.test(line))) issues.push('缺少 services 配置段')
+  else if (!partial && !services.length) issues.push('services 配置段下未识别到服务')
   if (lines.some((line) => line.trimEnd() !== line)) warnings.push('存在行尾空格')
   return {
     status: issues.length ? 'failed' : 'passed',
@@ -357,6 +359,7 @@ onMounted(load)
 <template>
   <section class="page">
     <PageHeader :title="`${projectName} 配置`" :description="pageDescription">
+      <RouterLink v-if="config?.managed_instance_id" class="btn" :to="{ name: 'AppInstances', query: { instance: config.managed_instance_id } }">返回应用实例</RouterLink>
       <button class="btn" type="button" @click="load"><RefreshCw :size="17" />刷新</button>
       <button v-if="canShowSaveAction" class="btn" type="button" :disabled="!canSubmitSave" @click="confirming = true">
         <Save :size="17" />
@@ -409,7 +412,10 @@ onMounted(load)
         <StatusBadge :status="updatePlan.executable ? 'available' : 'warning'" :label="updatePlan.executable ? '可发布' : updatePlan.editable ? '需发布流程' : '只读项目'" />
       </div>
       <div class="panel-body">
-        <div class="alert alert-warning">
+        <div v-if="updatePlan.managed_instance_id" class="alert">
+          保存后请返回应用实例，检查完整 Compose 配置再应用。
+        </div>
+        <div v-else class="alert alert-warning">
           {{ updatePlan.editable ? '发布会按当前 Compose 配置启动或更新服务；操作前请确认备份、服务影响和回滚窗口。' : '当前配置只读；发布会按已加载的 Compose 配置启动或更新服务。' }}
         </div>
         <div class="grid-two">
@@ -454,7 +460,7 @@ onMounted(load)
       </div>
     </section>
 
-    <section v-if="config && diffRows.length" class="panel">
+    <section v-if="config && diffRows.length && !config.managed_instance_id" class="panel">
       <div class="panel-header">
         <h2 class="panel-title">配置差异</h2>
         <span class="muted">{{ diffSummary.summary }}</span>
@@ -484,6 +490,9 @@ onMounted(load)
           <label>访问路径</label>
           <input class="input mono" :value="config.container_path" readonly />
         </div>
+        <div v-if="config.managed_instance_id" class="alert alert-warning mt-12">
+          此文件可能被其他项目使用；保存会影响所有使用该文件的项目。备份文件可能包含敏感信息。
+        </div>
         <div class="field mt-16">
           <label>内容</label>
           <YamlCodeEditor v-model="content" :readonly="!config.editable" />
@@ -510,7 +519,7 @@ onMounted(load)
           <div><span class="meta-label">差异</span><strong>{{ diffSummary.summary }}</strong></div>
           <div><span class="meta-label">校验</span><strong>{{ validation.summary }}</strong></div>
         </div>
-        <div class="field">
+        <div v-if="!config?.managed_instance_id" class="field">
           <span>差异预览</span>
           <div class="diff-preview diff-preview-compact">
             <div v-for="(line, index) in visibleDiffRows.slice(0, 80)" :key="`confirm:${line.type}:${index}:${line.oldLine}:${line.newLine}`" class="diff-line" :class="`diff-line-${line.type}`">

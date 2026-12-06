@@ -9,6 +9,7 @@ export const useTargetStore = defineStore('target', () => {
   const context = ref<TargetContext | null>(null)
   const loading = ref(false)
   const error = ref('')
+  let contextVersion = 0
 
   const scopeQuery = computed(() => targetScopeParam(scope.value))
   const selectedServers = computed(() => {
@@ -48,14 +49,18 @@ export const useTargetStore = defineStore('target', () => {
   }
 
   async function refreshContext(requiredCapability?: string) {
+    const version = ++contextVersion
     if (!scope.value) {
       context.value = null
       return null
     }
     try {
-      context.value = await stackpilotApi.targetContext(scope.value, requiredCapability)
+      const nextContext = await stackpilotApi.targetContext(scope.value, requiredCapability)
+      if (version !== contextVersion) return context.value
+      context.value = nextContext
       return context.value
     } catch (err) {
+      if (version !== contextVersion) return context.value
       error.value = err instanceof Error ? err.message : '目标状态读取失败'
       context.value = null
       return null
@@ -63,6 +68,7 @@ export const useTargetStore = defineStore('target', () => {
   }
 
   function setScope(next: TargetScope | null) {
+    contextVersion += 1
     scope.value = normalizeScope(next)
     context.value = null
   }

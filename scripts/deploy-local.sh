@@ -11,7 +11,7 @@ fi
 
 export PATH="$HOME/.local/bin:$PATH"
 
-npm --prefix frontend install
+npm --prefix frontend ci
 npm --prefix frontend run build
 uv sync --frozen --extra dev
 

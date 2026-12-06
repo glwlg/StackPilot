@@ -1,4 +1,4 @@
-import { watch, type Ref } from 'vue'
+import { onBeforeUnmount, watch, type Ref } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 
 type RouteQueryStateOptions<T> = {
@@ -31,6 +31,23 @@ export function useRouteQueryState<T extends string | number>(
   const serialize = options.serialize || ((value: T) => String(value))
   const defaultSerialized = serialize(options.defaultValue)
   let applyingRoute = false
+  let syncTimer: number | undefined
+
+  function clearSyncTimer() {
+    if (syncTimer !== undefined) {
+      window.clearTimeout(syncTimer)
+      syncTimer = undefined
+    }
+  }
+
+  function commitQuery(value: T) {
+    const serialized = serialize(value).trim()
+    const nextQuery = { ...route.query } as LocationQueryRaw
+    if (!serialized || serialized === defaultSerialized) delete nextQuery[key]
+    else nextQuery[key] = serialized
+    if (sameQuery(route.query as LocationQueryRaw, nextQuery)) return
+    void router.replace({ query: nextQuery })
+  }
 
   function routeValue() {
     const raw = queryValue(route.query[key])
@@ -45,6 +62,7 @@ export function useRouteQueryState<T extends string | number>(
     () => {
       const nextValue = routeValue()
       if (target.value === nextValue) return
+      clearSyncTimer()
       applyingRoute = true
       target.value = nextValue
       applyingRoute = false
@@ -54,11 +72,16 @@ export function useRouteQueryState<T extends string | number>(
 
   watch(target, (value) => {
     if (applyingRoute) return
-    const serialized = serialize(value).trim()
-    const nextQuery = { ...route.query } as LocationQueryRaw
-    if (!serialized || serialized === defaultSerialized) delete nextQuery[key]
-    else nextQuery[key] = serialized
-    if (sameQuery(route.query as LocationQueryRaw, nextQuery)) return
-    void router.replace({ query: nextQuery })
+    clearSyncTimer()
+    if (options.allowedValues) {
+      commitQuery(value)
+      return
+    }
+    syncTimer = window.setTimeout(() => {
+      syncTimer = undefined
+      commitQuery(value)
+    }, 180)
   })
+
+  onBeforeUnmount(clearSyncTimer)
 }

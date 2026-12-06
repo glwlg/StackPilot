@@ -28,6 +28,7 @@ async def system_terminal(websocket: WebSocket):
     server_id_text = str(websocket.query_params.get("server_id") or "").strip()
     server_id = int(server_id_text) if server_id_text.isdigit() else None
     session: system_terminal_service.SystemTerminalSession | None = None
+    input_task: asyncio.Task[None] | None = None
     output_task: asyncio.Task[None] | None = None
     try:
         await websocket.send_json({"type": "status", "status": "connecting"})
@@ -61,8 +62,20 @@ async def system_terminal(websocket: WebSocket):
                 "pid": session.pid,
             }
         )
+        input_task = asyncio.create_task(_receive_system_terminal_input(websocket, session))
         output_task = asyncio.create_task(_stream_system_output(websocket, session))
-        await _receive_system_terminal_input(websocket, session)
+        done, pending = await asyncio.wait(
+            {input_task, output_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        for task in done:
+            exc = task.exception()
+            if exc is not None:
+                raise exc
     except WebSocketDisconnect:
         pass
     except HTTPException as exc:
@@ -70,8 +83,11 @@ async def system_terminal(websocket: WebSocket):
     except Exception:
         await _send_terminal_error(websocket, "系统终端会话已断开，请刷新后重试。")
     finally:
-        if output_task is not None:
-            output_task.cancel()
+        pending_tasks = [task for task in (input_task, output_task) if task is not None and not task.done()]
+        for task in pending_tasks:
+            task.cancel()
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
         if session is not None:
             await run_in_threadpool(session.close)
         if websocket.application_state == WebSocketState.CONNECTED:
@@ -114,9 +130,8 @@ async def _stream_system_output(
     session: system_terminal_service.SystemTerminalSession,
 ) -> None:
     while True:
-        chunk = await run_in_threadpool(session.read_output)
+        chunk = await run_in_threadpool(session.read_output, 4096, 0.1)
         if chunk is None:
-            await asyncio.sleep(0.02)
             continue
         if chunk == b"":
             exit_code = await run_in_threadpool(session.exit_code)

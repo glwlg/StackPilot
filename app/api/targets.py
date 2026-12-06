@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
-
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,7 +13,9 @@ from app.services.capability_service import probe_server_capabilities, serialize
 from app.services.credential_service import (
     collect_server_host_key_fingerprint,
     confirm_server_host_key,
+    get_server_credential,
     save_server_private_key,
+    server_public_key,
     serialize_credential_status,
 )
 from app.services.target_service import resolve_target_context
@@ -34,6 +34,7 @@ class CredentialRequest(BaseModel):
 
 class HostKeyConfirmRequest(BaseModel):
     fingerprint: str = Field(..., min_length=1, max_length=160)
+    previous_fingerprint: str | None = Field(default=None, max_length=160)
 
 
 @router.get("/servers")
@@ -55,8 +56,6 @@ async def target_scope_context(
 async def save_credential(server_id: int, payload: CredentialRequest, session: AsyncSession = Depends(get_session)):
     server = await session.get(Server, server_id)
     if server is None:
-        from fastapi import HTTPException, status
-
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标服务器不存在")
     host_key_fingerprint = payload.host_key_fingerprint or await run_in_threadpool(collect_server_host_key_fingerprint, server)
     credential = await save_server_private_key(
@@ -77,9 +76,31 @@ async def credential_status(server_id: int, session: AsyncSession = Depends(get_
     return serialize_credential_status(record)
 
 
+@router.get("/servers/{server_id}/credential/public-key", dependencies=[Depends(require_admin)])
+async def credential_public_key(server_id: int, session: AsyncSession = Depends(get_session)):
+    if await session.get(Server, server_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标服务器不存在")
+    record = await get_server_credential(session, server_id)
+    assert record is not None
+    return server_public_key(record)
+
+
+@router.post("/servers/{server_id}/credential/host-key/probe", dependencies=[Depends(require_admin)])
+async def probe_credential_host_key(server_id: int, session: AsyncSession = Depends(get_session)):
+    server = await session.get(Server, server_id)
+    if server is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标服务器不存在")
+    credential = await get_server_credential(session, server_id)
+    fingerprint = await run_in_threadpool(collect_server_host_key_fingerprint, server)
+    previous = credential.host_key_fingerprint or ""
+    return {"fingerprint": fingerprint, "previous_fingerprint": previous, "changed": bool(previous and previous != fingerprint)}
+
+
 @router.post("/servers/{server_id}/credential/host-key/confirm", dependencies=[Depends(require_admin)])
 async def confirm_credential_host_key(server_id: int, payload: HostKeyConfirmRequest, session: AsyncSession = Depends(get_session)):
-    credential = await confirm_server_host_key(session, server_id, fingerprint=payload.fingerprint)
+    credential = await confirm_server_host_key(
+        session, server_id, fingerprint=payload.fingerprint, previous_fingerprint=payload.previous_fingerprint,
+    )
     return serialize_credential_status(credential)
 
 
@@ -87,8 +108,6 @@ async def confirm_credential_host_key(server_id: int, payload: HostKeyConfirmReq
 async def probe_capabilities(server_id: int, session: AsyncSession = Depends(get_session)):
     server = await session.get(Server, server_id)
     if server is None:
-        from fastapi import HTTPException, status
-
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标服务器不存在")
     rows = await probe_server_capabilities(session, server)
     return {"server": serialize_server(server), "capabilities": serialize_capability_rows(rows)}

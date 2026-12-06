@@ -31,7 +31,7 @@ def _remote_server(index: int) -> Server:
 
 @pytest.mark.asyncio
 async def test_ensure_control_plane_server_adds_deployment_host_to_existing_vps_inventory(monkeypatch):
-    monkeypatch.setattr(server_asset_service.settings, "public_host", "192.168.1.100")
+    monkeypatch.setattr(server_asset_service.settings, "public_host", "192.168.1.10")
     session_factory = await _session_factory()
     async with session_factory() as session:
         session.add_all([_remote_server(1), _remote_server(2), _remote_server(3)])
@@ -45,7 +45,7 @@ async def test_ensure_control_plane_server_adds_deployment_host_to_existing_vps_
     assert len(rows) == 4
     assert server.id == 4
     assert server.name == "host"
-    assert server.host == "192.168.1.100"
+    assert server.host == "192.168.1.10"
     assert server.auth_type == "local-docker-socket"
     assert server.status == "online"
     assert server.ssh_status == "available"
@@ -55,12 +55,12 @@ async def test_ensure_control_plane_server_adds_deployment_host_to_existing_vps_
 
 @pytest.mark.asyncio
 async def test_ensure_control_plane_server_does_not_rewrite_same_host_ssh_server(monkeypatch):
-    monkeypatch.setattr(server_asset_service.settings, "public_host", "192.168.1.100")
+    monkeypatch.setattr(server_asset_service.settings, "public_host", "192.168.1.10")
     session_factory = await _session_factory()
     async with session_factory() as session:
         ssh_server = Server(
             name="美国VPS",
-            host="192.168.1.100",
+            host="192.168.1.10",
             port=22,
             auth_type="ssh-key",
             ssh_user="root",
@@ -77,14 +77,14 @@ async def test_ensure_control_plane_server_does_not_rewrite_same_host_ssh_server
     assert len(rows) == 2
     assert rows[0].id == ssh_server.id
     assert rows[0].name == "美国VPS"
-    assert rows[0].host == "192.168.1.100"
+    assert rows[0].host == "192.168.1.10"
     assert rows[0].auth_type == "ssh-key"
     assert rows[0].status == "unchecked"
     assert rows[0].ssh_status == "unchecked"
     assert rows[0].tags == ["vps"]
     assert deployment_server.id == rows[1].id
     assert rows[1].name == "host"
-    assert rows[1].host == "192.168.1.100"
+    assert rows[1].host == "192.168.1.10"
     assert rows[1].auth_type == "local-docker-socket"
     assert rows[1].status == "online"
     assert rows[1].ssh_status == "available"
@@ -93,7 +93,7 @@ async def test_ensure_control_plane_server_does_not_rewrite_same_host_ssh_server
 
 @pytest.mark.asyncio
 async def test_ensure_control_plane_server_normalizes_existing_local_socket_record(monkeypatch):
-    monkeypatch.setattr(server_asset_service.settings, "public_host", "192.168.1.100")
+    monkeypatch.setattr(server_asset_service.settings, "public_host", "192.168.1.10")
     session_factory = await _session_factory()
     async with session_factory() as session:
         local_server = Server(
@@ -115,7 +115,7 @@ async def test_ensure_control_plane_server_normalizes_existing_local_socket_reco
     assert len(rows) == 1
     assert deployment_server.id == local_server.id
     assert rows[0].name == "host"
-    assert rows[0].host == "192.168.1.100"
+    assert rows[0].host == "192.168.1.10"
     assert rows[0].auth_type == "local-docker-socket"
     assert rows[0].status == "online"
     assert rows[0].ssh_status == "available"
@@ -124,7 +124,7 @@ async def test_ensure_control_plane_server_normalizes_existing_local_socket_reco
 
 @pytest.mark.asyncio
 async def test_control_plane_probe_keeps_docker_capability_on_deployment_host_only(monkeypatch):
-    monkeypatch.setattr(server_asset_service.settings, "public_host", "192.168.1.100")
+    monkeypatch.setattr(server_asset_service.settings, "public_host", "192.168.1.10")
 
     async def fake_probe(session, server):
         await upsert_capability(session, server.id, "ssh", "available")

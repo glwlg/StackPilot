@@ -1,0 +1,1140 @@
+/* ==========================================================================
+   StackPilot 2.0 Workspace Architecture & Next-Gen UX Styles
+   Zero-scroll collapsible rail, Command Palette, Cockpit Gauges,
+   App Launchpad, Docker Tabs & Ergonomic Fixes
+   ========================================================================== */
+
+/* Global safeguard: embed any legacy .input-with-icon icon inside input */
+.input-with-icon {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.input-with-icon > svg {
+  position: absolute;
+  left: 11px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.input-with-icon > .input {
+  padding-left: 34px;
+}
+
+/* Zero-Scroll Collapsible Sidebar Rail */
+.sidebar {
+  transition: width 0.18s var(--ease), flex-basis 0.18s var(--ease);
+}
+
+.sidebar-brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--topbar-height);
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--sidebar-line);
+}
+
+.sidebar-brand-row .brand {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  padding: 6px 4px;
+  border-bottom: 0;
+  border-radius: var(--radius-sm);
+}
+
+.sidebar-collapse-btn {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sidebar-muted);
+}
+
+.sidebar-collapse-btn:hover {
+  border-color: var(--sidebar-line);
+  background: var(--sidebar-soft);
+  color: var(--sidebar-text);
+}
+
+.sidebar .nav {
+  padding: 8px 10px 10px;
+}
+
+.sidebar .nav-section {
+  margin: 12px 10px 4px;
+  font-size: 11px;
+}
+
+.sidebar .nav-section:first-child {
+  margin-top: 2px;
+}
+
+.sidebar .nav-link {
+  min-height: 33px;
+  margin-bottom: 1px;
+  padding: 6px 10px;
+}
+
+.sidebar.sidebar-collapsed {
+  width: 68px;
+  flex: 0 0 68px;
+}
+
+.sidebar.sidebar-collapsed .sidebar-brand-row {
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 8px;
+}
+
+.sidebar.sidebar-collapsed .brand {
+  justify-content: center;
+  padding: 0;
+}
+
+.sidebar.sidebar-collapsed .nav {
+  padding: 8px;
+}
+
+.sidebar.sidebar-collapsed .nav-link {
+  justify-content: center;
+  padding: 8px;
+}
+
+.nav-section-divider {
+  height: 1px;
+  margin: 8px 6px;
+  background: var(--sidebar-line);
+}
+
+.nav-section-divider:first-child {
+  display: none;
+}
+
+.sidebar.sidebar-collapsed .user-box {
+  justify-content: center;
+  padding: 4px;
+}
+
+/* Topbar Command Palette Trigger */
+.cmd-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 13px;
+  box-shadow: var(--shadow-soft);
+}
+
+.cmd-trigger-btn:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-solid);
+  color: var(--text);
+}
+
+.cmd-trigger-label {
+  white-space: nowrap;
+}
+
+.cmd-trigger-kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--surface-solid);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+/* Global Command Palette Dialog */
+.cmd-palette-dialog {
+  width: min(620px, calc(100vw - 28px));
+  max-width: none;
+  margin: min(14vh, 110px) auto auto;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-solid);
+  color: var(--text);
+  box-shadow: var(--shadow-strong);
+  overflow: hidden;
+}
+
+.cmd-palette-dialog::backdrop {
+  background: rgba(9, 13, 22, 0.52);
+  backdrop-filter: blur(5px);
+}
+
+.cmd-palette-box {
+  display: flex;
+  flex-direction: column;
+  max-height: min(72vh, 560px);
+}
+
+.cmd-palette-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.cmd-palette-search-icon {
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+
+.cmd-palette-input {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  outline: none;
+}
+
+.cmd-palette-input::placeholder {
+  color: var(--muted);
+}
+
+.cmd-palette-close {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.cmd-palette-close:hover {
+  background: var(--surface-soft);
+  color: var(--text);
+}
+
+.cmd-palette-results {
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.cmd-palette-group + .cmd-palette-group {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.cmd-palette-group-title {
+  padding: 4px 10px 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cmd-palette-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.cmd-palette-item.is-active {
+  border-color: color-mix(in oklab, var(--accent) 26%, transparent);
+  background: var(--accent-soft);
+}
+
+.cmd-palette-item-icon {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+}
+
+.cmd-palette-item.is-active .cmd-palette-item-icon {
+  border-color: color-mix(in oklab, var(--accent) 30%, transparent);
+  background: var(--surface-solid);
+  color: var(--accent);
+}
+
+.cmd-palette-item-copy {
+  display: grid;
+  min-width: 0;
+  flex: 1 1 0;
+  gap: 1px;
+}
+
+.cmd-palette-item-copy strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.cmd-palette-item-copy span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmd-palette-item-trail {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.cmd-palette-empty {
+  padding: 32px 16px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.cmd-palette-footer {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cmd-palette-footer kbd {
+  display: inline-flex;
+  margin-right: 4px;
+  padding: 1px 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--surface-solid);
+  font-family: inherit;
+  font-size: 11px;
+}
+
+/* Contextual Workspace Sub-Tabs */
+.workspace-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: -4px 0 18px;
+  padding: 4px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+
+.workspace-tab {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 6px 13px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color 0.15s var(--ease),
+    border-color 0.15s var(--ease),
+    color 0.15s var(--ease);
+}
+
+.workspace-tab:hover {
+  color: var(--text);
+  background: color-mix(in oklab, var(--surface-solid) 65%, transparent);
+}
+
+.workspace-tab[aria-current="page"] {
+  border-color: var(--line);
+  background: var(--surface-solid);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: var(--shadow-soft);
+}
+
+.workspace-tab[aria-current="page"] svg {
+  color: var(--accent);
+}
+
+/* Live SVG Radial Telemetry Gauges */
+.telemetry-gauge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gauge-ring-wrap {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+
+.gauge-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.gauge-track {
+  stroke: var(--surface-soft);
+}
+
+.gauge-fill {
+  transition: stroke-dashoffset 0.35s var(--ease), stroke 0.2s var(--ease);
+}
+
+.gauge-ok .gauge-fill {
+  stroke: var(--success);
+}
+
+.gauge-warning .gauge-fill {
+  stroke: var(--amber);
+}
+
+.gauge-danger .gauge-fill {
+  stroke: var(--red);
+}
+
+.gauge-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+}
+
+.gauge-value {
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.gauge-label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.gauge-meta {
+  display: grid;
+  gap: 2px;
+  text-align: center;
+}
+
+.gauge-meta strong {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.gauge-meta span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* Overview Cockpit Bento & Interactive Pulse Tiles */
+.cockpit-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.cockpit-telemetry {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  margin-bottom: 0;
+}
+
+.cockpit-telemetry-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-subtle);
+}
+
+.cockpit-node-identity {
+  min-width: 0;
+}
+
+.cockpit-node-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cockpit-node-name {
+  margin: 0;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.cockpit-node-os {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cockpit-head-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cockpit-gauges {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  align-items: center;
+  align-content: center;
+  padding: 20px 18px;
+}
+
+.cockpit-pulse-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pulse-tile {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 15px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-soft);
+  transition:
+    border-color 0.15s var(--ease),
+    box-shadow 0.15s var(--ease),
+    transform 0.15s var(--ease);
+}
+
+.pulse-tile:hover {
+  border-color: color-mix(in oklab, var(--accent) 42%, var(--line));
+  box-shadow: var(--shadow);
+  transform: translateY(-1px);
+}
+
+.pulse-tile-warning {
+  border-color: color-mix(in oklab, var(--amber) 38%, var(--line));
+}
+
+.pulse-tile-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.pulse-tile-arrow {
+  color: var(--weak);
+  transition: color 0.15s var(--ease), transform 0.15s var(--ease);
+}
+
+.pulse-tile:hover .pulse-tile-arrow {
+  color: var(--accent);
+  transform: translate(2px, -2px);
+}
+
+.pulse-tile-label {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.pulse-tile-value {
+  margin-top: 4px;
+  color: var(--text);
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.pulse-tile-denom {
+  color: var(--muted);
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.pulse-tile-note {
+  margin-top: 6px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Self-Hosted App Launchpad Dock (Overview) */
+.launchpad-panel {
+  margin-bottom: 16px;
+}
+
+.launchpad-header {
+  gap: 12px;
+}
+
+.launchpad-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.launchpad-title-group .muted {
+  font-size: 12px;
+}
+
+.launchpad-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.launchpad-search {
+  width: min(220px, 100%);
+}
+
+.launchpad-search .input {
+  min-height: 32px;
+  font-size: 12px;
+}
+
+.launchpad-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--surface-subtle);
+}
+
+.launchpad-tile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 10px 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface-solid);
+  box-shadow: var(--shadow-soft);
+  transition:
+    border-color 0.15s var(--ease),
+    box-shadow 0.15s var(--ease),
+    transform 0.15s var(--ease);
+}
+
+.launchpad-tile:hover {
+  border-color: color-mix(in oklab, var(--accent) 40%, var(--line));
+  box-shadow: var(--shadow);
+  transform: translateY(-1px);
+}
+
+.launchpad-tile-main {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 11px;
+}
+
+.launchpad-tile-logo {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.launchpad-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--surface-solid);
+  border-radius: 999px;
+}
+
+.launchpad-dot.is-online {
+  background: var(--success);
+}
+
+.launchpad-dot.is-stopped {
+  background: var(--weak);
+}
+
+.launchpad-tile-info {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.launchpad-tile-info strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.launchpad-tile-info span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.launchpad-open-btn {
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  transition:
+    border-color 0.15s var(--ease),
+    background-color 0.15s var(--ease),
+    color 0.15s var(--ease);
+}
+
+.launchpad-open-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.calm-status-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-solid);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.calm-status-icon {
+  color: var(--success);
+  flex: 0 0 auto;
+}
+
+.calm-status-footer kbd {
+  display: inline-flex;
+  margin: 0 2px;
+  padding: 1px 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* App Instances Launchpad Card Grid Mode */
+.instances-right-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.instances-right-tools .search-input-wrap,
+.panel-header .toolbar .search-input-wrap {
+  width: 240px;
+  flex: 0 1 240px;
+}
+
+.panel-header > .toolbar {
+  flex-wrap: nowrap;
+}
+
+.view-switcher button {
+  padding: 4px 8px;
+}
+
+.instances-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 14px;
+  padding: 16px 18px;
+  background: var(--surface-subtle);
+}
+
+.instance-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-solid);
+  box-shadow: var(--shadow-soft);
+  cursor: pointer;
+  transition:
+    border-color 0.15s var(--ease),
+    box-shadow 0.15s var(--ease),
+    transform 0.15s var(--ease);
+}
+
+.instance-card:hover {
+  border-color: color-mix(in oklab, var(--accent) 40%, var(--line));
+  box-shadow: var(--shadow);
+  transform: translateY(-1px);
+}
+
+.instance-card-warning {
+  border-color: color-mix(in oklab, var(--amber) 42%, var(--line));
+  box-shadow: inset 3px 0 0 var(--amber), var(--shadow-soft);
+}
+
+.instance-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.instance-card-identity {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 11px;
+}
+
+.instance-card-title {
+  display: block;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.instance-card-sub {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.instance-card-specs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.instance-card-specs > div {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.instance-card-specs strong {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.instance-card-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.instance-card-launch {
+  flex: 1 1 0;
+}
+
+.object-row.is-clickable {
+  cursor: pointer;
+}
+
+/* Docker Overview Crisp Engine Strip & 5-Tile Resource Row */
+.docker-engine-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 18px;
+  margin-bottom: 16px;
+}
+
+.docker-engine-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.docker-engine-identity strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.docker-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.network-chip-list {
+  max-width: 320px;
+}
+
+/* File Manager Ergonomics (No Clipped Actions Column) */
+.file-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.crumb-btn {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-solid);
+  color: var(--text-secondary);
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.crumb-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.file-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.file-toolbar-row > .toolbar {
+  flex-wrap: nowrap;
+}
+
+.file-toolbar-row .max-w-220 {
+  width: 180px;
+}
+
+.file-toolbar-row .max-w-240 {
+  width: 200px;
+}
+
+.file-table-shell .table {
+  min-width: 0;
+}
+
+.file-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 240px;
+}
+
+.file-dir-icon {
+  color: var(--accent);
+  flex: 0 0 auto;
+}
+
+.is-selected-row {
+  background: var(--accent-soft);
+}
+
+/* Expanded High-Workspace System Terminal */
+.terminal-topbar {
+  gap: 10px;
+}
+
+.terminal-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.terminal-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 220px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-solid);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.terminal-meta-copy:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.terminal-workdir-input {
+  width: 200px;
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.terminal-hint-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 18px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in oklab, var(--amber-soft) 55%, var(--surface-solid));
+  color: var(--amber-text);
+  font-size: 12px;
+}
+
+.terminal-blocked-note {
+  font-weight: 600;
+}
+
+.terminal-layout-expanded {
+  padding: 12px;
+}
+
+.terminal-xterm-tall {
+  min-height: max(540px, calc(100vh - 285px));
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 1200px) {
+  .cockpit-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .docker-kpi-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 860px) {
+  .sidebar.sidebar-collapsed {
+    width: 100%;
+    flex: none;
+  }
+
+  .sidebar-brand-row {
+    padding: 0 12px;
+  }
+
+  .sidebar-collapse-btn {
+    display: none;
+  }
+
+  .cmd-trigger-label,
+  .cmd-trigger-kbd {
+    display: none;
+  }
+
+  .cmd-trigger-btn {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .cockpit-gauges {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    padding: 16px 10px;
+  }
+
+  .docker-kpi-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .launchpad-grid,
+  .instances-card-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .instances-right-tools,
+  .panel-header > .toolbar,
+  .file-toolbar-row > .toolbar {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .instances-right-tools .search-input-wrap,
+  .panel-header .toolbar .search-input-wrap {
+    width: 100%;
+    flex: 1 1 180px;
+  }
+
+  .terminal-workdir-input {
+    width: 100%;
+  }
+}

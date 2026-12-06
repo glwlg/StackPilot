@@ -24,7 +24,16 @@ function publicSubscription() {
 
 function blockedRefsText() {
   const refs = publicSubscription()?.blocked_refs
-  return Array.isArray(refs) && refs.length ? refs.map((item: any) => `${item.value}=${item.count}`).join('、') : '无'
+  return Array.isArray(refs) && refs.length ? refs.map((item: any) => `${item.value}：${item.count} 个节点`).join('、') : '无'
+}
+
+function subscriptionWarningText() {
+  const subscription = publicSubscription()
+  if (subscription?.status !== 'warning') return ''
+  if (Array.isArray(subscription.blocked_refs) && subscription.blocked_refs.length) {
+    return `这些节点链接仍包含已加入屏蔽列表的域名：${blockedRefsText()}。`
+  }
+  return String(subscription.error || '公共订阅检查发现异常')
 }
 
 function displayValue(value: unknown, fallback = '--') {
@@ -127,8 +136,11 @@ watch(
         <strong>{{ server?.expected_node_host || publicSubscription()?.expected_node_host || '--' }}</strong>
       </div>
       <div>
-        <span class="meta-label">风险引用</span>
+        <span class="meta-label">屏蔽域名命中</span>
         <strong>{{ blockedRefsText() }}</strong>
+      </div>
+      <div v-if="subscriptionWarningText()" class="vps-subscription-url-row">
+        <p class="vps-subscription-feedback vps-subscription-feedback-error">{{ subscriptionWarningText() }}</p>
       </div>
     </div>
   </section>

@@ -1,24 +1,34 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
-from app.models import Server, ServerCapability
+from app.models import Server, ServerCapability, utcnow
 from app.services.runner_service import RunnerService, is_local_server, local_systemd_available
 from app.services.target_service import SUPPORTED_CAPABILITIES, serialize_capability
 
 
+def _run_capability_probes(runner: Any) -> tuple[Any, Any, Any, Any]:
+    reuse = getattr(runner, "reuse_connection", None)
+    ctx = reuse() if callable(reuse) else nullcontext()
+    with ctx:
+        connection = runner.connection_probe()
+        resource = runner.resource_probe() if connection.status == "success" else None
+        systemd = _probe_systemd(runner) if connection.status == "success" else None
+        docker = _probe_docker(runner) if connection.status == "success" else None
+    return connection, resource, systemd, docker
+
+
 async def probe_server_capabilities(session: AsyncSession, server: Server) -> list[ServerCapability]:
     runner = await RunnerService().runner_for(session, server)
-    checked_at = datetime.utcnow()
-    connection = runner.connection_probe()
+    checked_at = utcnow()
+    connection, resource, systemd, docker = await run_in_threadpool(_run_capability_probes, runner)
     ssh_status = "available" if connection.status == "success" else "unavailable"
-    resource = runner.resource_probe() if connection.status == "success" else None
-    systemd = _probe_systemd(runner) if connection.status == "success" else None
-    docker = _probe_docker(runner) if connection.status == "success" else None
     network_status = _network_service_status(server)
 
     rows = [
@@ -66,7 +76,7 @@ async def probe_server_capabilities(session: AsyncSession, server: Server) -> li
             session,
             server.id,
             "docker",
-            "available" if is_local_server(server) and docker and docker.status == "success" else "unavailable",
+            "available" if docker and docker.status == "success" else "unavailable",
             detail=docker.to_payload() if docker else {"message": "Docker 探测未执行"},
             checked_at=checked_at,
         ),
@@ -108,7 +118,7 @@ async def upsert_capability(
     row.status = status
     row.version = version
     row.detail = detail or {}
-    row.last_checked_at = checked_at or datetime.utcnow()
+    row.last_checked_at = checked_at or utcnow()
     session.add(row)
     return row
 
@@ -124,7 +134,13 @@ def _probe_systemd(runner) -> Any:
 
 
 def _probe_docker(runner) -> Any:
-    return runner.low_risk_command("docker version --format '{{.Server.Version}}'", timeout=10, allow_composite=True)
+    command = "docker version --format '{{.Server.Version}}'"
+    if not is_local_server(runner.server):
+        command = (
+            "env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "
+            "HOME=/nonexistent DOCKER_CONFIG=/nonexistent " + command
+        )
+    return runner.low_risk_command(command, timeout=10, allow_composite=True)
 
 
 def _network_service_status(server: Server) -> str:

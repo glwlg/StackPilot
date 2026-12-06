@@ -7,6 +7,6 @@ const route = useRoute()
 
 <template>
   <AppShell>
-    <RouterView :key="route.fullPath" />
+    <RouterView :key="route.path" />
   </AppShell>
 </template>

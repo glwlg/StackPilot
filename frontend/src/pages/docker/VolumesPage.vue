@@ -7,7 +7,9 @@ import StatusBadge from '@/components/shared/StatusBadge.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
 import DetailDrawer from '@/components/shared/DetailDrawer.vue'
 import VolumeCard from '@/components/docker/VolumeCard.vue'
+import WorkspaceTabs from '@/components/shared/WorkspaceTabs.vue'
 import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
+import { DOCKER_WORKSPACE_TABS } from '@/data/workspaceTabs'
 import { formatBytes } from '@/components/shared/Formatters'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
@@ -161,6 +163,7 @@ watch(() => target.scopeQuery, () => load())
     <PageHeader title="数据卷" description="查看 Docker 数据卷、驱动和挂载位置。">
       <button class="btn" :disabled="loading" @click="load()"><RefreshCw :size="17" />刷新</button>
     </PageHeader>
+    <WorkspaceTabs :items="DOCKER_WORKSPACE_TABS" aria-label="Docker 工作区" />
     <div v-if="error" class="alert alert-danger">{{ error }} 恢复 Docker 连接后可继续管理数据卷。</div>
     <div v-if="status" class="alert">{{ status }}</div>
     <TargetCapabilityGate capability="docker" single>
@@ -200,7 +203,7 @@ watch(() => target.scopeQuery, () => load())
       @close="selected = null"
     >
       <template #meta>
-        <StatusBadge v-if="selected" :status="selected.in_use ? 'running' : 'available'" :label="selected.in_use ? '使用中' : '当前未挂载'" />
+        <StatusBadge v-if="selected" :status="selected.in_use ? 'running' : 'unmounted'" :label="selected.in_use ? '使用中' : '当前未挂载'" />
         <span v-if="selected" class="chip">{{ volumeOwner(selected) }}</span>
         <span v-if="selected" class="chip">{{ selected.driver }}</span>
       </template>

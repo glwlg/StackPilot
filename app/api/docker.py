@@ -10,12 +10,13 @@ from starlette.concurrency import run_in_threadpool
 from app.core.deps import get_current_user, require_admin
 from app.core.database import SessionLocal, get_session
 from app.core.websocket_auth import authenticate_websocket_admin
-from app.services.runner_service import is_local_server
+from app.models import AppInstance
 from app.services.target_service import capabilities_for_servers, capability_status, resolve_target_scope
-from app.services import docker_service
+from app.services import docker_service, docker_target, managed_compose
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
-router = APIRouter(prefix="/docker", tags=["docker"], dependencies=[Depends(get_current_user)])
+router = APIRouter(prefix="/docker", tags=["docker"], dependencies=[Depends(get_current_user), Depends(docker_target.request_scope_dependency)])
 websocket_router = APIRouter(prefix="/docker", tags=["docker"])
 DOCKER_TARGET_UNAVAILABLE = "当前目标不支持 Docker 管理，请切换具备 Docker 能力的服务器或重新探测能力。"
 
@@ -44,6 +45,7 @@ class BatchVolumeDeleteRequest(BaseModel):
 
 class PullImageRequest(BaseModel):
     image: str = Field(..., min_length=1, max_length=240)
+    registry_config_dir: str = Field(default="", max_length=4096)
 
 
 class ComposeActionRequest(BaseModel):
@@ -55,8 +57,20 @@ class ComposeUpdateRequest(BaseModel):
     config_path: str | None = Field(default=None, min_length=1, max_length=1000)
 
 
+class ComposeVolumeSelection(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    fingerprint: str = Field(..., min_length=64, max_length=64)
+
+
+class ComposeBindSelection(BaseModel):
+    path: str = Field(..., min_length=1, max_length=4096)
+    fingerprint: str = Field(..., min_length=64, max_length=64)
+
+
 class ComposeDeleteRequest(BaseModel):
     delete_manifest: bool = False
+    volumes: list[ComposeVolumeSelection] = Field(default_factory=list, max_length=200)
+    binds: list[ComposeBindSelection] = Field(default_factory=list, max_length=200)
 
 
 class ContainerExecRequest(BaseModel):
@@ -80,6 +94,11 @@ def _terminal_dimension(value: str | None, default: int, minimum: int, maximum: 
 
 @websocket_router.websocket("/containers/{container_id}/terminal")
 async def container_terminal(websocket: WebSocket, container_id: str):
+    async with docker_target.request_scope():
+        await _container_terminal(websocket, container_id)
+
+
+async def _container_terminal(websocket: WebSocket, container_id: str):
     user = await authenticate_websocket_admin(websocket)
     if user is None:
         return
@@ -90,6 +109,7 @@ async def container_terminal(websocket: WebSocket, container_id: str):
     exec_user = str(websocket.query_params.get("user") or "")[:120]
     target_scope = str(websocket.query_params.get("target_scope") or "").strip()
     session: docker_service.DockerExecSession | None = None
+    input_task: asyncio.Task[None] | None = None
     output_task: asyncio.Task[None] | None = None
     try:
         await websocket.send_json({"type": "status", "status": "connecting"})
@@ -114,8 +134,20 @@ async def container_terminal(websocket: WebSocket, container_id: str):
                 "shell": session.shell,
             }
         )
+        input_task = asyncio.create_task(_receive_terminal_input(websocket, session))
         output_task = asyncio.create_task(_stream_exec_output(websocket, session))
-        await _receive_terminal_input(websocket, session)
+        done, pending = await asyncio.wait(
+            {input_task, output_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        for task in done:
+            exc = task.exception()
+            if exc is not None:
+                raise exc
     except WebSocketDisconnect:
         pass
     except HTTPException as exc:
@@ -123,8 +155,11 @@ async def container_terminal(websocket: WebSocket, container_id: str):
     except Exception:
         await _send_terminal_error(websocket, "终端会话已断开，请刷新容器状态后重试。")
     finally:
-        if output_task is not None:
-            output_task.cancel()
+        pending_tasks = [task for task in (input_task, output_task) if task is not None and not task.done()]
+        for task in pending_tasks:
+            task.cancel()
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
         if session is not None:
             await run_in_threadpool(session.close)
         if websocket.application_state == WebSocketState.CONNECTED:
@@ -269,7 +304,7 @@ async def pull_image(
     session: AsyncSession = Depends(get_session),
 ):
     await _ensure_local_docker_target(session, target_scope)
-    return await run_in_threadpool(docker_service.pull_image, payload.image)
+    return await run_in_threadpool(docker_service.pull_image, payload.image, payload.registry_config_dir)
 
 
 @router.delete("/images", dependencies=[Depends(require_admin)])
@@ -350,18 +385,63 @@ async def remove_network(
 
 @router.get("/compose-projects")
 async def compose_projects(target_scope: str = Query(..., min_length=1, max_length=2000), session: AsyncSession = Depends(get_session)):
-    await _ensure_local_docker_target(session, target_scope)
-    return await run_in_threadpool(docker_service.list_compose_projects)
+    target = await _ensure_local_docker_target(session, target_scope)
+    instances = (await session.execute(select(AppInstance).where(AppInstance.server_id == target.id))).scalars().all()
+    excluded = {
+        row.compose_project for row in instances
+        if (row.config or {}).get("runtime", "docker") == "docker"
+    }
+    associated = {
+        row.compose_project: row.id for row in instances
+        if (row.config or {}).get("runtime") == "compose"
+    }
+    management = {
+        row.compose_project: (row.config or {}).get("management")
+        for row in instances if (row.config or {}).get("runtime") == "compose"
+    }
+    projects = await run_in_threadpool(docker_service.list_compose_projects, excluded)
+    for project in projects:
+        project["associated_instance_id"] = associated.get(project["name"])
+        project["app_management"] = management.get(project["name"])
+        if project["app_management"] == "managed":
+            instance = next(row for row in instances if row.compose_project == project["name"])
+            if docker_target.remote_target() is not None:
+                project["config_files"] = await run_in_threadpool(managed_compose.source_files, instance)
+            else:
+                allowed = (instance.config or {}).get("compose_context", {}).get("files", [])
+                records = {item["host_path"]: item for item in project["config_files"]}
+                project["config_files"] = [records[path] for path in allowed if path in records]
+            project["config_file_count"] = len(project["config_files"])
+            project["config_available"] = any(item["readable"] for item in project["config_files"])
+            project["config_editable"] = any(item["editable"] for item in project["config_files"])
+    return projects
 
 
-async def _ensure_local_docker_target(session: AsyncSession, target_scope: str) -> None:
+async def _ensure_local_docker_target(session: AsyncSession, target_scope: str) -> Any:
     resolution = await resolve_target_scope(session, target_scope, allow_multi=False)
     target = resolution.servers[0]
     capabilities = await capabilities_for_servers(session, [target.id])
     if capability_status(capabilities.get(target.id, {}), "docker") != "available":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=DOCKER_TARGET_UNAVAILABLE)
-    if not is_local_server(target):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=DOCKER_TARGET_UNAVAILABLE)
+    await docker_target.bind_target(session, target)
+    return target
+
+
+async def _ensure_compose_project(session: AsyncSession, project_name: str, target_scope: str) -> AppInstance | None:
+    target = await _ensure_local_docker_target(session, target_scope)
+    row = await session.scalar(select(AppInstance).where(
+        AppInstance.server_id == target.id, AppInstance.compose_project == project_name
+    ))
+    if row is not None and (row.config or {}).get("runtime", "docker") == "docker":
+        raise HTTPException(status_code=409, detail="此应用由 Docker 单容器管理，请在应用实例中操作")
+    if row is None and await run_in_threadpool(docker_service.is_stackpilot_docker_project, project_name):
+        raise HTTPException(status_code=409, detail="此应用由 Docker 单容器管理，请在容器管理中检查")
+    return row
+
+
+def _reject_managed_compose_write(row: AppInstance | None) -> None:
+    if row is not None and (row.config or {}).get("runtime") == "compose" and (row.config or {}).get("management") == "managed":
+        raise HTTPException(status_code=409, detail="此 Compose 应用由应用实例管理，请在应用实例中操作")
 
 
 @router.get("/compose-projects/{project_name}/files")
@@ -370,8 +450,22 @@ async def compose_project_files(
     target_scope: str = Query(..., min_length=1, max_length=2000),
     session: AsyncSession = Depends(get_session),
 ):
-    await _ensure_local_docker_target(session, target_scope)
-    return await run_in_threadpool(docker_service.compose_project_files, project_name)
+    row = await _ensure_compose_project(session, project_name, target_scope)
+    if row is not None and (row.config or {}).get("runtime") == "compose" and (row.config or {}).get("management") == "managed":
+        return await run_in_threadpool(managed_compose.source_files, row)
+    docker_target.require_local("未接管项目的配置文件访问")
+    files = await run_in_threadpool(docker_service.compose_project_files, project_name)
+    return files
+
+
+@router.get("/compose-projects/{project_name}/storage")
+async def compose_project_storage(
+    project_name: str,
+    target_scope: str = Query(..., min_length=1, max_length=2000),
+    session: AsyncSession = Depends(get_session),
+):
+    await _ensure_compose_project(session, project_name, target_scope)
+    return await run_in_threadpool(docker_service.compose_project_storage, project_name)
 
 
 @router.get("/compose-projects/{project_name}/logs")
@@ -386,7 +480,7 @@ async def compose_project_logs(
     target_scope: str = Query(..., min_length=1, max_length=2000),
     session: AsyncSession = Depends(get_session),
 ):
-    await _ensure_local_docker_target(session, target_scope)
+    await _ensure_compose_project(session, project_name, target_scope)
     return await run_in_threadpool(
         docker_service.compose_project_logs,
         project_name,
@@ -406,7 +500,9 @@ async def compose_project_action(
     target_scope: str = Query(..., min_length=1, max_length=2000),
     session: AsyncSession = Depends(get_session),
 ):
-    await _ensure_local_docker_target(session, target_scope)
+    row = await _ensure_compose_project(session, project_name, target_scope)
+    _reject_managed_compose_write(row)
+    docker_target.require_local("未接管项目的 Compose 操作，请先关联并明确接管配置")
     return await run_in_threadpool(docker_service.compose_project_action, project_name, payload.action, payload.config_path)
 
 
@@ -417,9 +513,17 @@ async def remove_compose_project(
     target_scope: str = Query(..., min_length=1, max_length=2000),
     session: AsyncSession = Depends(get_session),
 ):
-    await _ensure_local_docker_target(session, target_scope)
+    row = await _ensure_compose_project(session, project_name, target_scope)
+    _reject_managed_compose_write(row)
+    docker_target.require_local("未接管项目的 Compose 删除")
     options = payload or ComposeDeleteRequest()
-    return await run_in_threadpool(docker_service.remove_compose_project, project_name, options.delete_manifest)
+    return await run_in_threadpool(
+        docker_service.remove_compose_project,
+        project_name,
+        options.delete_manifest,
+        [item.model_dump() for item in options.volumes],
+        [item.model_dump() for item in options.binds],
+    )
 
 
 @router.get("/compose-projects/{project_name}/config")
@@ -429,8 +533,12 @@ async def compose_project_config(
     target_scope: str = Query(..., min_length=1, max_length=2000),
     session: AsyncSession = Depends(get_session),
 ):
-    await _ensure_local_docker_target(session, target_scope)
-    return await run_in_threadpool(docker_service.compose_project_config, project_name, path)
+    row = await _ensure_compose_project(session, project_name, target_scope)
+    if row is not None and (row.config or {}).get("runtime") == "compose" and (row.config or {}).get("management") == "managed":
+        return await run_in_threadpool(managed_compose.source_config, row, path)
+    docker_target.require_local("未接管项目的配置文件访问")
+    result = await run_in_threadpool(docker_service.compose_project_config, project_name, path)
+    return result
 
 
 @router.put("/compose-projects/{project_name}/config", dependencies=[Depends(require_admin)])
@@ -440,7 +548,13 @@ async def save_compose_project_config(
     target_scope: str = Query(..., min_length=1, max_length=2000),
     session: AsyncSession = Depends(get_session),
 ):
-    await _ensure_local_docker_target(session, target_scope)
+    row = await _ensure_compose_project(session, project_name, target_scope)
+    if row is not None and (row.config or {}).get("runtime") == "compose" and (row.config or {}).get("management") == "managed":
+        if not payload.config_path or not payload.baseline_sha256:
+            raise HTTPException(status_code=409, detail="请重新读取文件后保存")
+        result = await run_in_threadpool(managed_compose.save_source_file, row, payload.config_path, payload.baseline_sha256, payload.content)
+        return {"saved": True, "project": project_name, **result}
+    docker_target.require_local("未接管项目的 Compose 配置文件保存")
     plan = await run_in_threadpool(
         docker_service.compose_config_change_plan,
         project_name,
@@ -474,8 +588,16 @@ async def compose_project_update_plan(
     target_scope: str = Query(..., min_length=1, max_length=2000),
     session: AsyncSession = Depends(get_session),
 ):
-    await _ensure_local_docker_target(session, target_scope)
-    return await run_in_threadpool(docker_service.compose_project_update_plan, project_name)
+    row = await _ensure_compose_project(session, project_name, target_scope)
+    if row is not None and (row.config or {}).get("runtime") == "compose" and (row.config or {}).get("management") == "managed":
+        return {
+            "project": project_name, "editable": any(item["editable"] for item in await run_in_threadpool(managed_compose.source_files, row)),
+            "executable": False, "managed_instance_id": row.id,
+            "steps": ["保存配置", "检查完整配置", "从应用实例应用"], "backup_required": True, "services": [],
+        }
+    docker_target.require_local("未接管项目的 Compose 更新")
+    result = await run_in_threadpool(docker_service.compose_project_update_plan, project_name)
+    return result
 
 
 @router.post("/compose-projects/{project_name}/update", dependencies=[Depends(require_admin)])
@@ -485,6 +607,8 @@ async def compose_project_update(
     target_scope: str = Query(..., min_length=1, max_length=2000),
     session: AsyncSession = Depends(get_session),
 ):
-    await _ensure_local_docker_target(session, target_scope)
+    row = await _ensure_compose_project(session, project_name, target_scope)
+    _reject_managed_compose_write(row)
+    docker_target.require_local("未接管项目的 Compose 更新")
     options = payload or ComposeUpdateRequest()
     return await run_in_threadpool(docker_service.compose_project_update, project_name, options.config_path)

@@ -1,13 +1,20 @@
 import base64
 import json
+from types import SimpleNamespace
 
 import pytest
 import httpx
 from docker.errors import NotFound
 from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.api import marketplace as marketplace_api
 from app.api.marketplace import serialize_operation
-from app.models import AppInstance, OpsTask
+from app.core.database import Base, get_session
+from app.core.deps import get_current_user
+from app.main import app
+from app.models import AppInstance, OpsTask, Server
 from app.services import app_market, docker_service
 from app.services.app_market import (
     APP_TEMPLATES,
@@ -275,10 +282,15 @@ class FakeSession:
 
 class FakeContainer:
     name = "stackpilot-app-glances-app"
-    attrs = {"Config": {"Labels": {"stackpilot.managed": "true", "stackpilot.app_key": "glances"}}}
+    id = "test-container"
 
     def __init__(self):
         self.removed = False
+        self.attrs = {"Config": {"Labels": {
+            "stackpilot.managed": "true",
+            "stackpilot.app_key": "glances",
+            "com.docker.compose.project": "stackpilot-app-glances",
+        }}}
 
     def remove(self, force=False):
         self.removed = force
@@ -291,7 +303,11 @@ class FakeNetwork:
     def __init__(self, name):
         self.name = name
         self.removed = False
-        self.attrs = {"Labels": {"stackpilot.managed": "true", "stackpilot.app_key": "glances"}}
+        self.attrs = {"Labels": {
+            "stackpilot.managed": "true",
+            "stackpilot.app_key": "glances",
+            "com.docker.compose.project": "stackpilot-app-glances",
+        }}
 
     def remove(self):
         self.removed = True
@@ -300,17 +316,21 @@ class FakeNetwork:
 class FakeContainers:
     def __init__(self):
         self.created = None
+        self.run_options = None
 
     def list(self, *_args, **_kwargs):
-        return []
+        return [self.created] if self.created and not self.created.removed else []
 
     def get(self, name):
         if self.created and name == self.created.name:
             return self.created
         raise NotFound("missing")
 
-    def run(self, *_args, **_kwargs):
+    def run(self, *_args, **kwargs):
+        self.run_options = kwargs
         self.created = FakeContainer()
+        self.created.name = kwargs["name"]
+        self.created.attrs["Config"]["Labels"] = kwargs["labels"]
         return self.created
 
 
@@ -323,8 +343,9 @@ class FakeNetworks:
             return self.created
         raise NotFound("missing")
 
-    def create(self, name, **_kwargs):
+    def create(self, name, **kwargs):
         self.created = FakeNetwork(name)
+        self.created.attrs["Labels"] = kwargs.get("labels") or {}
         return self.created
 
 
@@ -332,8 +353,8 @@ class FakeVolumes:
     def get(self, _name):
         raise NotFound("missing")
 
-    def create(self, name, **_kwargs):
-        return type("FakeVolume", (), {"name": name})()
+    def create(self, name, **kwargs):
+        return type("FakeVolume", (), {"name": name, "attrs": {"Labels": kwargs.get("labels") or {}}})()
 
 
 class FakeImages:
@@ -350,6 +371,186 @@ class FakeDockerClient:
 
     def ping(self):
         return True
+
+
+@pytest.mark.asyncio
+async def test_install_glances_uses_user_adjusted_mounts_and_no_implicit_volume(monkeypatch, tmp_path):
+    fake_client = FakeDockerClient()
+
+    template = app_market.get_template("glances")
+
+    async def template_lookup(*_args, **_kwargs):
+        return template
+
+    async def healthy(_url):
+        return "HTTP 200"
+
+    monkeypatch.setattr(app_market, "get_template", template_lookup)
+    monkeypatch.setattr(app_market, "get_docker_client", lambda: fake_client)
+    monkeypatch.setattr(app_market, "port_is_allocated", lambda _port: False)
+    monkeypatch.setattr(app_market, "tcp_port_is_listening", lambda _port: False)
+    monkeypatch.setattr(app_market, "_wait_for_http", healthy)
+    monkeypatch.setattr(app_market, "summarize_container", lambda container: {"name": container.name})
+    monkeypatch.setattr(app_market.settings, "managed_apps_dir", str(tmp_path))
+    checked = []
+    monkeypatch.setattr(app_market.app_advanced_config, "check_mount_resources", lambda _client, mounts: checked.extend(mounts))
+    selected = [
+        {"type": "bind", "source": "/custom/disks", "destination": "/mnt", "read_only": False},
+        {"type": "volume", "source": "shared_data", "destination": "/extra", "read_only": True},
+    ]
+    result = await app_market.install_app(
+        FakeSession(), server_id=1, app_key="glances", name="Glances", host_port=32108,
+        runtime_options={"host_pid": True}, mounts=selected,
+    )
+    options = fake_client.containers.run_options
+    assert options["pid_mode"] == "host"
+    assert options["volumes"] == {}
+    assert options["mounts"] == [
+        {"Type": "bind", "Source": "/custom/disks", "Target": "/mnt", "ReadOnly": False},
+        {"Type": "volume", "Source": "shared_data", "Target": "/extra", "ReadOnly": True},
+    ]
+    assert [item["source"] for item in checked] == ["/custom/disks", "shared_data"]
+    assert result["instance"].config["runtime"] == "docker"
+    assert not result["instance"].config["volume"]
+    assert not list(tmp_path.rglob("compose.yml"))
+
+
+def test_install_mounts_reject_invalid_or_conflicting_targets():
+    template = {"volumes": ["/data"]}
+    options = app_market._validate_runtime_options({})
+    with pytest.raises(HTTPException, match="重复"):
+        app_market._install_mounts(template, options, [
+            {"type": "bind", "source": "/srv/data", "destination": "/data", "read_only": True},
+        ])
+    with pytest.raises(HTTPException, match="规范的绝对路径"):
+        app_market._install_mounts(template, options, [
+            {"type": "bind", "source": "../etc", "destination": "/host", "read_only": True},
+        ])
+
+
+@pytest.mark.asyncio
+async def test_install_api_passes_adjusted_mounts_to_background_container_creation(monkeypatch, tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'market.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session:
+        session.add(Server(id=5, name="host", host="localhost", auth_type="local-docker-socket"))
+        await session.commit()
+
+    async def get_test_session():
+        async with factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    async def admin():
+        return SimpleNamespace(id=1, role="admin", is_active=True)
+
+    async def target(session, _scope):
+        return await session.get(Server, 5)
+
+    async def healthy(_url):
+        return "HTTP 200"
+
+    client = FakeDockerClient()
+    monkeypatch.setattr(marketplace_api, "_compose_install_target", target)
+    monkeypatch.setattr(app_market, "SessionLocal", factory)
+    monkeypatch.setattr(app_market, "get_docker_client", lambda: client)
+    monkeypatch.setattr(app_market, "port_is_allocated", lambda _port: False)
+    monkeypatch.setattr(app_market, "tcp_port_is_listening", lambda _port: False)
+    monkeypatch.setattr(app_market.app_advanced_config, "check_mount_resources", lambda *_: None)
+    monkeypatch.setattr(app_market, "_wait_for_http", healthy)
+    monkeypatch.setattr(app_market, "summarize_container", lambda container: {"name": container.name})
+    monkeypatch.setattr(app_market.settings, "managed_apps_dir", str(tmp_path / "apps"))
+    app.dependency_overrides[get_session] = get_test_session
+    app.dependency_overrides[get_current_user] = admin
+    try:
+        selected = [{"type": "bind", "source": "/srv/media", "destination": "/mnt", "read_only": True}]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
+            response = await api.post("/api/marketplace/install", json={
+                "target_scope": {"type": "server", "server_id": 5},
+                "app_key": "glances", "name": "Glances", "host_port": 32108,
+                "runtime_options": {"host_pid": True, "host_network": False}, "mounts": selected,
+            })
+        assert response.status_code == 202
+        assert client.containers.run_options["mounts"] == [
+            {"Type": "bind", "Source": "/srv/media", "Target": "/mnt", "ReadOnly": True},
+        ]
+        async with factory() as session:
+            task = await session.get(OpsTask, response.json()["operation"]["id"])
+            instance = await session.scalar(select(AppInstance))
+            assert task.status == "success"
+            assert instance.server_id == 5
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+        app.dependency_overrides.pop(get_current_user, None)
+        await engine.dispose()
+@pytest.mark.asyncio
+async def test_install_glances_with_host_network_preserves_bridge_settings(monkeypatch, tmp_path):
+    fake_client = FakeDockerClient()
+    template = app_market.get_template("glances")
+
+    async def template_lookup(*_args, **_kwargs):
+        return template
+
+    async def healthy(_url):
+        return "HTTP 200"
+
+    monkeypatch.setattr(app_market, "get_template", template_lookup)
+    monkeypatch.setattr(app_market, "get_docker_client", lambda: fake_client)
+    monkeypatch.setattr(app_market, "port_is_allocated", lambda _port: False)
+    monkeypatch.setattr(app_market, "tcp_port_is_listening", lambda _port: False)
+    monkeypatch.setattr(app_market, "_wait_for_http", healthy)
+    monkeypatch.setattr(app_market, "summarize_container", lambda container: {"name": container.name})
+    monkeypatch.setattr(app_market.settings, "managed_apps_dir", str(tmp_path))
+    with pytest.raises(HTTPException, match="监听端口 61208"):
+        await app_market.queue_app_install(FakeSession(), server_id=1, app_key="glances", name="Glances", host_port=32108, runtime_options={"host_network": True})
+    result = await app_market.install_app(
+        FakeSession(), server_id=1, app_key="glances", name="Glances", host_port=61208,
+        runtime_options={"host_network": True},
+    )
+    assert fake_client.containers.run_options["network"] == "host"
+    assert fake_client.containers.run_options["ports"] is None
+    bridge = result["instance"].config["bridge_network"]
+    assert bridge["mode"] == fake_client.networks.created.name
+    assert bridge["bindings"]["61208/tcp"][0]["HostPort"] == "32108"
+    assert result["instance"].url.endswith(":61208")
+
+
+@pytest.mark.asyncio
+async def test_install_does_not_store_environment_secrets_in_instance_record(monkeypatch, tmp_path):
+    fake_client = FakeDockerClient()
+
+    async def template_lookup(*_args, **_kwargs):
+        return {
+            "key": "glances", "name": "Glances", "image": "example:1", "version": "1",
+            "default_port": 32108, "container_port": 61208, "risk_level": "medium",
+            "volumes": [], "install_enabled": True,
+            "environment": {"GLANCES_OPT": "-w", "APP_KEY": "generated-secret"},
+            "environment_fields": [{"key": "TOKEN", "label": "令牌", "type": "password", "required": True}],
+        }
+
+    async def healthy(_url):
+        return "HTTP 200"
+
+    monkeypatch.setattr(app_market, "get_template", template_lookup)
+    monkeypatch.setattr(app_market, "get_docker_client", lambda: fake_client)
+    monkeypatch.setattr(app_market, "port_is_allocated", lambda _port: False)
+    monkeypatch.setattr(app_market, "tcp_port_is_listening", lambda _port: False)
+    monkeypatch.setattr(app_market, "_wait_for_http", healthy)
+    monkeypatch.setattr(app_market, "summarize_container", lambda container: {"name": container.name})
+    monkeypatch.setattr(app_market.settings, "managed_apps_dir", str(tmp_path))
+    result = await app_market.install_app(
+        FakeSession(), server_id=1, app_key="glances", name="Glances", host_port=32108,
+        environment={"TOKEN": "submitted-secret"},
+    )
+    assert result["instance"].config["environment"] == {"GLANCES_OPT": "-w"}
+    assert fake_client.containers.run_options["environment"]["TOKEN"] == "submitted-secret"
+    assert fake_client.containers.run_options["environment"]["APP_KEY"] == "generated-secret"
 
 
 @pytest.mark.asyncio
@@ -379,6 +580,7 @@ async def test_install_health_failure_removes_unregistered_container(monkeypatch
     monkeypatch.setattr(app_market, "get_template", enabled_template)
     monkeypatch.setattr(app_market, "get_docker_client", lambda: fake_client)
     monkeypatch.setattr(app_market, "port_is_allocated", lambda _port: False)
+    monkeypatch.setattr(app_market, "tcp_port_is_listening", lambda _port: False)
     monkeypatch.setattr(app_market, "_wait_for_http", failed_health)
     monkeypatch.setattr(app_market.settings, "managed_apps_dir", str(tmp_path))
 
@@ -392,6 +594,79 @@ async def test_install_health_failure_removes_unregistered_container(monkeypatch
     assert fake_client.containers.created.removed is True
     assert fake_client.networks.created is not None
     assert fake_client.networks.created.removed is True
+
+
+@pytest.mark.asyncio
+async def test_install_failure_redacts_environment_in_task_and_error(monkeypatch, tmp_path):
+    fake_client = FakeDockerClient()
+    secret = "sensitive-install-value"
+
+    async def template_lookup(*_args, **_kwargs):
+        return {
+            "key": "glances", "name": "Glances", "category": "监控", "description": "监控",
+            "image": "example:1", "version": "1", "default_port": 32108, "container_port": 61208,
+            "risk_level": "medium", "capabilities": [], "volumes": [], "install_enabled": True,
+            "environment_fields": [{"key": "TOKEN", "label": "令牌", "type": "password", "required": True}],
+        }
+
+    async def failed_health(_url):
+        raise httpx.HTTPError(f"request failed: {secret}")
+
+    monkeypatch.setattr(app_market, "get_template", template_lookup)
+    monkeypatch.setattr(app_market, "get_docker_client", lambda: fake_client)
+    monkeypatch.setattr(app_market, "port_is_allocated", lambda _port: False)
+    monkeypatch.setattr(app_market, "tcp_port_is_listening", lambda _port: False)
+    monkeypatch.setattr(app_market, "_wait_for_http", failed_health)
+    monkeypatch.setattr(app_market, "_container_log_tail", lambda *_args: f"startup token={secret}")
+    monkeypatch.setattr(app_market.settings, "managed_apps_dir", str(tmp_path))
+    session = FakeSession()
+    with pytest.raises(HTTPException) as exc:
+        await app_market.install_app(
+            session, server_id=1, app_key="glances", name="Glances", host_port=32108,
+            environment={"TOKEN": secret},
+        )
+    task = next(item for item in session.added if isinstance(item, OpsTask))
+    assert secret not in str(exc.value.detail)
+    assert secret not in json.dumps({"result": task.result, "steps": task.steps})
+    assert "<redacted>" in task.result["container_log_tail"]
+
+
+@pytest.mark.asyncio
+async def test_registry_pull_error_reports_safe_reason_and_cleans_new_network(monkeypatch, tmp_path):
+    fake_client = FakeDockerClient()
+    template = app_market.get_template("glances")
+
+    async def template_lookup(*_args, **_kwargs):
+        return template
+
+    def failed_pull(*_args):
+        raise HTTPException(status_code=409, detail="目标镜像操作失败：认证信息无效")
+
+    monkeypatch.setattr(app_market, "get_template", template_lookup)
+    monkeypatch.setattr(app_market, "get_docker_client", lambda: fake_client)
+    monkeypatch.setattr(app_market, "port_is_allocated", lambda _port: False)
+    monkeypatch.setattr(app_market, "tcp_port_is_listening", lambda _port: False)
+    monkeypatch.setattr(app_market.remote_docker_files, "pull_image", failed_pull)
+    monkeypatch.setattr(app_market.settings, "managed_apps_dir", str(tmp_path))
+    session = FakeSession()
+    with pytest.raises(HTTPException, match="认证信息无效"):
+        await app_market.install_app(session, server_id=1, app_key="glances", name="Glances", host_port=32108)
+    task = next(item for item in session.added if isinstance(item, OpsTask))
+    assert "认证信息无效" in task.result["error"]
+    assert fake_client.networks.created.removed
+    assert not list(tmp_path.iterdir())
+
+
+def test_failed_install_never_removes_container_from_another_project():
+    fake_client = FakeDockerClient()
+    fake_client.containers.created = FakeContainer()
+    fake_client.containers.created.attrs["Config"]["Labels"]["com.docker.compose.project"] = "another-project"
+    with pytest.raises(HTTPException, match="不属于当前应用"):
+        app_market._remove_managed_app_container(
+            fake_client, app_key="glances", project="stackpilot-app-glances",
+            container_name=fake_client.containers.created.name,
+        )
+    assert not fake_client.containers.created.removed
 
 
 @pytest.mark.asyncio

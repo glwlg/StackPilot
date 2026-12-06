@@ -6,10 +6,11 @@ const props = defineProps<{
 
 function statusClass(status?: string | null) {
   const value = (status || '').toLowerCase()
-  if (['success', 'running', 'available', 'enabled', 'ok', 'done', 'low', 'online'].includes(value)) return 'status-success'
-  if (['queued', 'installing', 'checking', 'info', 'pending'].includes(value)) return 'status-info'
-  if (['warning', 'medium', 'waiting_confirmation', 'created', 'unchecked', 'paused', 'unknown', 'planned'].includes(value)) return 'status-warning'
-  if (['failed', 'danger', 'critical', 'unavailable', 'missing', 'exited', 'dead', 'disabled', 'high', 'offline'].includes(value)) return 'status-danger'
+  if (['unused', 'unmounted', 'disconnected', 'detached', 'idle', 'neutral', 'not_installed', 'none'].includes(value)) return 'status-muted'
+  if (['success', 'running', 'available', 'enabled', 'ok', 'done', 'low', 'online', 'reachable', 'authorized', 'normal', 'pass', 'active', 'applied'].includes(value)) return 'status-success'
+  if (['queued', 'installing', 'checking', 'info', 'pending', 'acknowledged', 'resolved'].includes(value)) return 'status-info'
+  if (['warning', 'medium', 'waiting_confirmation', 'created', 'unchecked', 'paused', 'unknown', 'planned', 'unverified', 'untested', 'partial', 'dismissed'].includes(value)) return 'status-warning'
+  if (['failed', 'danger', 'critical', 'unavailable', 'missing', 'exited', 'dead', 'disabled', 'high', 'offline', 'unreachable', 'revoked', 'fail', 'inactive'].includes(value)) return 'status-danger'
   return 'status-muted'
 }
 
@@ -22,6 +23,7 @@ function text(status?: string | null) {
     warning: '警告',
     failed: '失败',
     done: '已完成',
+    skipped: '无需执行',
     pending: '待执行',
     queued: '排队中',
     installing: '安装中',
@@ -42,6 +44,26 @@ function text(status?: string | null) {
     paused: '已暂停',
     low: '低风险',
     medium: '中风险',
+    revoked: '已撤销',
+    acknowledged: '已确认',
+    dismissed: '已忽略',
+    applied: '已更新',
+    resolved: '已消失',
+    reachable: '可达',
+    unreachable: '不可达',
+    partial: '部分可达',
+    normal: '正常',
+    unverified: '未完成',
+    untested: '未测试',
+    authorized: '已授权',
+    pass: '通过',
+    fail: '未通过',
+    active: '运行中',
+    inactive: '已停止',
+    unused: '未使用',
+    unmounted: '当前未挂载',
+    disconnected: '当前未连接',
+    not_installed: '未安装',
     high: '高风险',
   }
   return map[status || ''] || status || '未知'

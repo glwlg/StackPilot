@@ -16,12 +16,14 @@ function tone() {
 <template>
   <div class="resource-bar">
     <div class="resource-bar-head">
-      <span>{{ label }}</span>
-      <strong>{{ value == null ? '--' : `${value}%` }}</strong>
+      <span class="resource-bar-label">{{ label }}</span>
+      <span class="resource-bar-values">
+        <span v-if="detail" class="resource-detail">{{ detail }}</span>
+        <strong class="resource-percent">{{ value == null ? '—' : `${value}%` }}</strong>
+      </span>
     </div>
     <div class="resource-track">
       <span class="resource-fill" :class="`resource-${tone()}`" :style="{ width: `${Math.max(0, Math.min(value ?? 0, 100))}%` }" />
     </div>
-    <div v-if="detail" class="resource-detail">{{ detail }}</div>
   </div>
 </template>

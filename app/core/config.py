@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     host_docker_volumes_dir: str = ""
     host_root_dir: str = ""
     compose_host_write_enabled: bool = False
+    compose_scan_roots: str = ""
 
     public_host: str = "127.0.0.1"
     http_port: int = 8080
@@ -33,6 +34,8 @@ class Settings(BaseSettings):
     vps_ssh_run_as_user: str = ""
     sing_box_plus_inventory_path: str = ""
     sing_box_plus_script_path: str = ""
+    openclash_https_gateway_origin: str | None = None
+    mcp_token: str = ""
 
     def ensure_directories(self) -> None:
         for raw_path in (self.data_dir, self.managed_apps_dir, self.file_workspace_dir, self.backup_dir):

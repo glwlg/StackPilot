@@ -27,8 +27,8 @@ def test_list_directory_reads_server_root(tmp_path, monkeypatch):
 
 
 def test_absolute_request_stays_inside_server_root(tmp_path, monkeypatch):
-    target = tmp_path / "home" / "luwei"
+    target = tmp_path / "home" / "opsuser"
     target.mkdir(parents=True)
     monkeypatch.setattr(file_service.settings, "host_root_dir", str(tmp_path))
 
-    assert file_service.resolve_workspace_path("/home/luwei") == target.resolve()
+    assert file_service.resolve_workspace_path("/home/opsuser") == target.resolve()

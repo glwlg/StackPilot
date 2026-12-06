@@ -8,7 +8,7 @@ from app.api import files as files_api
 from app.api import monitoring as monitoring_api
 from app.api import targets as targets_api
 from app.models import OpsBatch, OpsBatchTarget, Server, ServerCapability, ServerCredential
-from app.services import batch_service, chatops_service, credential_service, runner_service, system_terminal_service
+from app.services import batch_service, credential_service, runner_service, system_terminal_service
 from app.services.runner_service import RunnerResult, SshRunner, ensure_trusted_host_key
 from app.services.target_service import TargetResolution, TargetScope, parse_target_scope
 
@@ -282,7 +282,7 @@ async def test_batch_service_runs_each_target_through_runner(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_docker_target_gate_rejects_remote_target(monkeypatch):
+async def test_docker_target_gate_binds_remote_target(monkeypatch):
     remote = _server(2, host="10.0.0.2", auth_type="ssh-key")
 
     async def fake_resolve(_session, raw, *, allow_multi=True, server_id=None):
@@ -291,14 +291,18 @@ async def test_docker_target_gate_rejects_remote_target(monkeypatch):
     async def fake_capabilities(_session, server_ids):
         return {server_ids[0]: {"docker": ServerCapability(server_id=server_ids[0], key="docker", status="available")}}
 
+    bound = []
+
+    async def fake_bind(session, target):
+        bound.append((session, target))
+
     monkeypatch.setattr(docker_api, "resolve_target_scope", fake_resolve)
     monkeypatch.setattr(docker_api, "capabilities_for_servers", fake_capabilities)
+    monkeypatch.setattr(docker_api.docker_target, "bind_target", fake_bind)
 
-    with pytest.raises(HTTPException) as exc:
-        await docker_api._ensure_local_docker_target(object(), "server:2")
-
-    assert exc.value.status_code == 409
-    assert exc.value.detail == docker_api.DOCKER_TARGET_UNAVAILABLE
+    session = object()
+    assert await docker_api._ensure_local_docker_target(session, "server:2") is remote
+    assert bound == [(session, remote)]
 
 
 @pytest.mark.asyncio
@@ -440,30 +444,3 @@ def test_target_terminal_uses_pinned_paramiko_session(monkeypatch):
     assert fake_client.channel.sent[0] == "cd /root\n"
     assert fake_client.channel.sent[1] == b"whoami\n"
     assert fake_client.closed is True
-
-
-@pytest.mark.asyncio
-async def test_chatops_does_not_read_local_docker_for_remote_target(monkeypatch):
-    remote = _server(5, host="10.0.0.5", auth_type="ssh-key")
-
-    async def fake_resolve(_session, raw, *, allow_multi=True, server_id=None):
-        return TargetResolution(TargetScope(type="server", server_id=5), [remote])
-
-    async def fake_capabilities(_session, server_ids):
-        return {server_ids[0]: {"docker": ServerCapability(server_id=server_ids[0], key="docker", status="available")}}
-
-    def forbidden_list_containers(*_args, **_kwargs):
-        raise AssertionError("ChatOps must not inspect local Docker for a remote target")
-
-    monkeypatch.setattr(chatops_service, "resolve_target_scope", fake_resolve)
-    monkeypatch.setattr(chatops_service, "capabilities_for_servers", fake_capabilities)
-    monkeypatch.setattr(chatops_service, "container_action", forbidden_list_containers)
-
-    result = await chatops_service.run_chatops(
-        object(),
-        "重启容器 nginx",
-        TargetScope(type="server", server_id=5),
-    )
-
-    assert result["operation"]["status"] == "unavailable"
-    assert result["answer"] == chatops_service.CHATOPS_DOCKER_TARGET_UNAVAILABLE

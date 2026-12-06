@@ -1,4 +1,5 @@
 import pytest
+from types import SimpleNamespace
 
 from app.api import docker as docker_api
 
@@ -12,9 +13,16 @@ def docker_target_gate(monkeypatch):
 
     async def fake_gate(session, target_scope: str):
         calls.append((session, target_scope))
+        return SimpleNamespace(id=1)
 
     monkeypatch.setattr(docker_api, "_ensure_local_docker_target", fake_gate)
+    monkeypatch.setattr(docker_api.docker_service, "is_stackpilot_docker_project", lambda _project: False)
     return calls
+
+
+class EmptyInstanceSession:
+    async def scalar(self, _query):
+        return None
 
 
 @pytest.mark.anyio
@@ -90,8 +98,8 @@ async def test_container_exec_requires_target_gate(monkeypatch, docker_target_ga
 async def test_image_pull_requires_target_gate(monkeypatch, docker_target_gate):
     calls = []
 
-    def fake_pull_image(image: str):
-        calls.append(image)
+    def fake_pull_image(image: str, registry_config_dir: str = ""):
+        calls.append((image, registry_config_dir))
         return {"id": "sha256:demo", "tags": [image]}
 
     monkeypatch.setattr(docker_api.docker_service, "pull_image", fake_pull_image)
@@ -104,7 +112,7 @@ async def test_image_pull_requires_target_gate(monkeypatch, docker_target_gate):
     )
 
     assert result["tags"] == ["nginx:latest"]
-    assert calls == ["nginx:latest"]
+    assert calls == [("nginx:latest", "")]
     assert docker_target_gate == [(session, TARGET_SCOPE)]
 
 
@@ -207,7 +215,7 @@ async def test_compose_runtime_action_requires_target_gate(monkeypatch, docker_t
         return {"project": project_name, "action": action, "exit_code": 0}
 
     monkeypatch.setattr(docker_api.docker_service, "compose_project_action", fake_compose_project_action)
-    session = object()
+    session = EmptyInstanceSession()
 
     result = await docker_api.compose_project_action(
         "demo",
@@ -231,7 +239,7 @@ async def test_compose_update_requires_target_gate(monkeypatch, docker_target_ga
         return {"project": project_name, "action": "up", "published": True}
 
     monkeypatch.setattr(docker_api.docker_service, "compose_project_update", fake_compose_project_update)
-    session = object()
+    session = EmptyInstanceSession()
 
     result = await docker_api.compose_project_update(
         "demo",
@@ -250,12 +258,12 @@ async def test_compose_update_requires_target_gate(monkeypatch, docker_target_ga
 async def test_compose_delete_requires_target_gate(monkeypatch, docker_target_gate):
     calls = []
 
-    def fake_remove_compose_project(project_name: str, delete_manifest: bool = False):
-        calls.append((project_name, delete_manifest))
+    def fake_remove_compose_project(project_name: str, delete_manifest: bool = False, volumes=None, binds=None):
+        calls.append((project_name, delete_manifest, volumes, binds))
         return {"project": project_name, "removed": True, "delete_manifest": delete_manifest}
 
     monkeypatch.setattr(docker_api.docker_service, "remove_compose_project", fake_remove_compose_project)
-    session = object()
+    session = EmptyInstanceSession()
 
     result = await docker_api.remove_compose_project(
         "demo",
@@ -265,8 +273,32 @@ async def test_compose_delete_requires_target_gate(monkeypatch, docker_target_ga
     )
 
     assert result["removed"] is True
-    assert calls == [("demo", True)]
+    assert calls == [("demo", True, [], [])]
     assert docker_target_gate == [(session, TARGET_SCOPE)]
+
+
+@pytest.mark.anyio
+async def test_compose_storage_and_selection_require_target_gate(monkeypatch, docker_target_gate):
+    calls = []
+    monkeypatch.setattr(docker_api.docker_service, "compose_project_storage", lambda project: {"project": project, "volumes": [], "binds": []})
+    monkeypatch.setattr(
+        docker_api.docker_service,
+        "remove_compose_project",
+        lambda project, delete_manifest, volumes, binds: calls.append((project, delete_manifest, volumes, binds)) or {"removed": True},
+    )
+    session = EmptyInstanceSession()
+    result = await docker_api.compose_project_storage("demo", target_scope=TARGET_SCOPE, session=session)
+    volume_selection = {"name": "demo_data", "fingerprint": "a" * 64}
+    bind_selection = {"path": "/apps/demo", "fingerprint": "b" * 64}
+    await docker_api.remove_compose_project(
+        "demo",
+        docker_api.ComposeDeleteRequest(volumes=[volume_selection], binds=[bind_selection]),
+        target_scope=TARGET_SCOPE,
+        session=session,
+    )
+    assert result["project"] == "demo"
+    assert calls == [("demo", False, [volume_selection], [bind_selection])]
+    assert docker_target_gate == [(session, TARGET_SCOPE), (session, TARGET_SCOPE)]
 
 
 @pytest.mark.anyio

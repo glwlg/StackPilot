@@ -4,7 +4,9 @@ import { Send } from 'lucide-vue-next'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
+import WorkspaceTabs from '@/components/shared/WorkspaceTabs.vue'
 import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
+import { TERMINAL_WORKSPACE_TABS } from '@/data/workspaceTabs'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
 import { useTargetStore } from '@/stores/target'
@@ -45,6 +47,7 @@ function targetName(row: { server_id: number; result: Record<string, unknown> })
 <template>
   <section class="page">
     <PageHeader title="广播终端" description="将低风险命令发送到当前目标范围，并查看逐台输出。" />
+    <WorkspaceTabs :items="TERMINAL_WORKSPACE_TABS" aria-label="终端工作区" />
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
     <TargetCapabilityGate capability="ssh">
       <section class="panel">

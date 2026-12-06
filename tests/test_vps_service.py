@@ -1,5 +1,6 @@
 import base64
 import json
+import subprocess
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -31,7 +32,7 @@ def _server(**overrides):
     data = {
         "id": 3,
         "name": "东京 VPS",
-        "host": "103.12.0.21",
+        "host": "203.0.113.21",
         "port": 22,
         "auth_type": "ssh-key",
         "ssh_user": "root",
@@ -56,7 +57,7 @@ def _server(**overrides):
         "subscription_url": "https://sub.example.com/sub/demo-secret-token",
         "subscription_domain": "sub.example.com",
         "subscription_scheme": "https",
-        "expected_node_host": "103.12.0.21",
+        "expected_node_host": "203.0.113.21",
         "sni": "www.bing.com",
         "rathole_endpoint": "host:24444",
         "tunnel_mode": "cloudflared QUIC + rathole noise",
@@ -95,12 +96,12 @@ def test_apply_probe_result_updates_status_and_latency():
 
 
 def test_ssh_command_uses_configured_run_as_user(monkeypatch):
-    server = _server(host="82.40.32.152")
-    monkeypatch.setattr(vps_service.settings, "vps_ssh_run_as_user", "luwei")
+    server = _server(host="203.0.113.52")
+    monkeypatch.setattr(vps_service.settings, "vps_ssh_run_as_user", "opsuser")
 
     command = vps_service._ssh_command(server)
 
-    assert command[:5] == ["sudo", "-n", "-H", "-u", "luwei"]
+    assert command[:5] == ["sudo", "-n", "-H", "-u", "opsuser"]
     assert command[5] == "ssh"
     assert f"{server.ssh_user}@{server.host}" in command
 
@@ -115,11 +116,11 @@ def test_apply_probe_result_updates_subscription_and_detected_config():
             "latency_ms": 1484,
             "checked_at": datetime(2026, 7, 4, 10, 0, 0),
             "detected": {
-                "subscription_domain": "jj.651971564.xyz",
-                "public_endpoint": "https://jj.651971564.xyz",
+                "subscription_domain": "jj.example.com",
+                "public_endpoint": "https://jj.example.com",
                 "subscription_scheme": "https",
-                "expected_node_host": "82.40.32.152",
-                "subscription_url_masked": "https://jj.651971564.xyz/sub/<redacted>",
+                "expected_node_host": "203.0.113.52",
+                "subscription_url_masked": "https://jj.example.com/sub/<redacted>",
                 "subscription_total": "12",
                 "subscription_healthy": "12",
                 "subscription_status": "available",
@@ -129,10 +130,10 @@ def test_apply_probe_result_updates_subscription_and_detected_config():
                     "node_count": 12,
                     "expected_refs": 12,
                     "blocked_refs": [],
-                    "url": "https://jj.651971564.xyz/sub/<redacted>",
+                    "url": "https://jj.example.com/sub/<redacted>",
                 },
                 "sni": "www.tesla.com",
-                "rathole_endpoint": "82.40.32.152:24445",
+                "rathole_endpoint": "203.0.113.52:24445",
                 "tunnel_mode": "cloudflared QUIC + rathole noise",
                 "detected_protocols_json": '["VLESS","Hysteria2","Shadowsocks"]',
                 "detected_nodes_json": '[{"tag":"vless-reality","type":"VLESS","port":36392,"sni":"www.tesla.com","warp":false}]',
@@ -143,15 +144,17 @@ def test_apply_probe_result_updates_subscription_and_detected_config():
     assert server.subscription_status == "available"
     assert server.subscription_total == 12
     assert server.subscription_healthy == 12
-    assert server.public_endpoint == "https://jj.651971564.xyz"
+    assert server.public_endpoint == "https://jj.example.com"
     assert server.subscription_url is None
     assert server.subscription_scheme == "https"
-    assert server.expected_node_host == "82.40.32.152"
+    assert server.expected_node_host == "203.0.113.52"
     assert server.sni == "www.tesla.com"
-    assert server.rathole_endpoint == "82.40.32.152:24445"
+    assert server.rathole_endpoint == "host:24444"
     assert server.tunnel_mode == "cloudflared QUIC + rathole noise"
+    assert "rathole_endpoint" not in server.install_config["detected"]
+    assert "tunnel_mode" not in server.install_config["detected"]
     assert server.install_config["template"] == "balanced"
-    assert server.install_config["detected"]["subscription_url_masked"] == "https://jj.651971564.xyz/sub/<redacted>"
+    assert server.install_config["detected"]["subscription_url_masked"] == "https://jj.example.com/sub/<redacted>"
     assert server.install_config["detected"]["public_subscription"]["node_count"] == 12
     assert server.install_config["detected"]["protocols"] == ["VLESS", "Hysteria2", "Shadowsocks"]
     assert server.install_config["detected"]["nodes"][0]["tag"] == "vless-reality"
@@ -186,7 +189,7 @@ def test_apply_probe_result_replaces_existing_detected_config_without_in_place_m
                     "status": "available",
                     "http_status": 200,
                     "node_count": 14,
-                    "expected_node_host": "91.213.174.232",
+                    "expected_node_host": "203.0.113.32",
                     "expected_refs": 14,
                     "blocked_refs": [],
                     "url": "http://vh.example/sub/<redacted>",
@@ -269,7 +272,7 @@ def test_serialize_server_omits_detected_subscription_secrets():
 
 
 def test_verify_public_subscription_decodes_base64_and_checks_expected_refs():
-    body = base64.b64encode("vless://91.213.174.232:443#hk\nhysteria2://91.213.174.232:8443#hy2".encode()).decode()
+    body = base64.b64encode("vless://203.0.113.32:443#hk\nhysteria2://203.0.113.32:8443#hy2".encode()).decode()
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/sub/secret-token":
@@ -280,8 +283,8 @@ def test_verify_public_subscription_decodes_base64_and_checks_expected_refs():
 
     result = verify_public_subscription(
         "https://vh.example/sub/secret-token",
-        expected_node_host="91.213.174.232",
-        blocked_domains=["651971564.xyz"],
+        expected_node_host="203.0.113.32",
+        blocked_domains=["example.com"],
         client=client,
     )
 
@@ -294,7 +297,7 @@ def test_verify_public_subscription_decodes_base64_and_checks_expected_refs():
 
 
 def test_verify_public_subscription_flags_blocked_refs():
-    body = base64.b64encode("vless://old.651971564.xyz:443#bad".encode()).decode()
+    body = base64.b64encode("vless://old.example.com:443#bad".encode()).decode()
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text=body)
@@ -303,14 +306,36 @@ def test_verify_public_subscription_flags_blocked_refs():
 
     result = verify_public_subscription(
         "https://vh.example/sub/secret-token",
-        expected_node_host="91.213.174.232",
-        blocked_domains=["651971564.xyz"],
+        expected_node_host="203.0.113.32",
+        blocked_domains=["example.com"],
         client=client,
     )
 
     assert result["status"] == "warning"
     assert result["expected_refs"] == 0
-    assert result["blocked_refs"] == [{"value": "651971564.xyz", "count": 1}]
+    assert result["blocked_refs"] == [{"value": "example.com", "count": 1}]
+
+
+def test_verify_public_subscription_ignores_blocked_domain_in_sni():
+    body = base64.b64encode(
+        "hysteria2://secret@198.51.100.41:443?sni=us3.example.com#hy2".encode()
+    ).decode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=body)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler), base_url="https://vh.example")
+
+    result = verify_public_subscription(
+        "https://vh.example/sub/secret-token",
+        expected_node_host="198.51.100.41",
+        blocked_domains=["example.com"],
+        client=client,
+    )
+
+    assert result["status"] == "available"
+    assert result["expected_refs"] == 1
+    assert result["blocked_refs"] == []
 
 
 def test_read_inventory_and_diff_omit_subscription_secret(tmp_path):
@@ -322,9 +347,9 @@ def test_read_inventory_and_diff_omit_subscription_secret(tmp_path):
                 "servers": [
                     {
                         "name": "hk",
-                        "ip": "91.213.174.232",
+                        "ip": "203.0.113.32",
                         "region": "Hong Kong",
-                        "expectedNodeHost": "91.213.174.232",
+                        "expectedNodeHost": "203.0.113.32",
                         "subscriptionScheme": "http",
                         "subscriptionHost": "vh.example",
                         "subscriptionUrl": "http://vh.example/sub/secret-token",
@@ -336,7 +361,7 @@ def test_read_inventory_and_diff_omit_subscription_secret(tmp_path):
     )
 
     inventory = read_sing_box_inventory(str(inventory_path))
-    diff = build_inventory_diff([_server(name="hk", host="91.213.174.232", subscription_domain="", subscription_scheme="")], inventory)
+    diff = build_inventory_diff([_server(name="hk", host="203.0.113.32", subscription_domain="", subscription_scheme="")], inventory)
 
     assert inventory["servers"][0]["has_subscription_url"] is True
     assert "subscriptionUrl" not in inventory["servers"][0]
@@ -351,9 +376,9 @@ def test_append_missing_stackpilot_server_to_inventory_document():
         "servers": [
             {
                 "name": "hk",
-                "ip": "91.213.174.232",
+                "ip": "203.0.113.32",
                 "region": "Hong Kong",
-                "expectedNodeHost": "91.213.174.232",
+                "expectedNodeHost": "203.0.113.32",
             }
         ],
     }
@@ -362,11 +387,11 @@ def test_append_missing_stackpilot_server_to_inventory_document():
         "servers": [
             {
                 "name": "hk",
-                "host": "91.213.174.232",
+                "host": "203.0.113.32",
                 "ssh_user": "root",
                 "ssh_port": 22,
                 "region": "Hong Kong",
-                "expected_node_host": "91.213.174.232",
+                "expected_node_host": "203.0.113.32",
                 "subscription_scheme": "",
                 "subscription_host": "",
                 "notes": "",
@@ -378,7 +403,7 @@ def test_append_missing_stackpilot_server_to_inventory_document():
 
     exported = vps_service._append_stackpilot_servers_to_inventory(
         raw,
-        [_server(name="美国VPS", host="155.254.127.85", region="美国", subscription_domain="us.651971564.xyz", subscription_scheme="https", expected_node_host="us.651971564.xyz")],
+        [_server(name="美国VPS", host="198.51.100.85", region="美国", subscription_domain="us.example.com", subscription_scheme="https", expected_node_host="us.example.com")],
         inventory,
         selected_names=set(),
     )
@@ -386,11 +411,11 @@ def test_append_missing_stackpilot_server_to_inventory_document():
     assert exported == 1
     assert raw["servers"][1] == {
         "name": "美国VPS",
-        "ip": "155.254.127.85",
+        "ip": "198.51.100.85",
         "region": "美国",
-        "expectedNodeHost": "us.651971564.xyz",
+        "expectedNodeHost": "us.example.com",
         "subscriptionScheme": "https",
-        "subscriptionHost": "us.651971564.xyz",
+        "subscriptionHost": "us.example.com",
         "notes": "prod node",
     }
 
@@ -400,7 +425,7 @@ def test_inventory_diff_ignores_deployment_host():
     deployment_host = _server(
         id=99,
         name="StackPilot 部署机",
-        host="192.168.1.100",
+        host="192.168.1.10",
         auth_type="local-docker-socket",
         sing_box_status="unknown",
         nginx_status="unknown",
@@ -420,7 +445,7 @@ def test_append_missing_stackpilot_server_skips_deployment_host():
     deployment_host = _server(
         id=99,
         name="StackPilot 部署机",
-        host="192.168.1.100",
+        host="192.168.1.10",
         auth_type="local-docker-socket",
         sing_box_status="unknown",
         nginx_status="unknown",
@@ -572,7 +597,6 @@ def test_prepare_health_operation_executes_probe(monkeypatch):
                     "blocked_refs": [],
                     "url": "https://sub.example.com/sub/<redacted>",
                 },
-                "tunnel_mode": "cloudflared QUIC",
             },
         }
 
@@ -582,7 +606,19 @@ def test_prepare_health_operation_executes_probe(monkeypatch):
 
     assert operation["status"] == "success"
     assert operation["steps"][0]["status"] == "done"
+    assert [step["label"] for step in operation["steps"]] == ["连接 VPS", "读取运行状态", "验证公共订阅", "汇总风险"]
     assert operation["result"]["probe_result"]["detected"]["public_subscription"]["node_count"] == 2
+
+
+def test_tunnel_checks_are_removed():
+    with pytest.raises(ValueError, match="不支持"):
+        prepare_vps_operation(_server(), "tunnel-check")
+    script = vps_service._detection_script()
+    assert "rathole" not in script.lower()
+    assert "cloudflared" not in script.lower()
+    assert subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True).returncode == 0
+    embedded = script.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    compile(embedded, "<remote detection>", "exec")
 
 
 def test_confirmed_install_operation_executes_with_current_region_label(monkeypatch):
@@ -617,7 +653,7 @@ def test_confirmed_install_operation_executes_with_current_region_label(monkeypa
             "region_label": "us美国",
             "protocols": ["VLESS", "AnyTLS"],
             "web_entry": "built-in",
-            "subscription_domain": "us.651971564.xyz",
+            "subscription_domain": "us.example.com",
         },
     )
 
@@ -669,7 +705,7 @@ def test_bootstrap_payload_and_secret_scrub_do_not_leak_one_time_password():
     normalized = normalize_bootstrap_payload(
         {
             "name": "hk",
-            "host": "91.213.174.232",
+            "host": "203.0.113.32",
             "port": 22,
             "ssh_user": "root",
             "password": password,
@@ -713,11 +749,11 @@ def test_bootstrap_scrub_preserves_safe_credential_status():
     assert "private_key" not in cleaned
 
 
-def test_bootstrap_expected_node_host_defaults_to_subscription_domain_for_web_entry():
+def test_bootstrap_expected_node_host_defaults_to_server_ip_for_web_entry():
     payload = normalize_bootstrap_payload(
         {
             "name": "us",
-            "host": "155.254.127.85",
+            "host": "198.51.100.85",
             "port": 22,
             "ssh_user": "root",
             "password": "FixedRootPass!123",
@@ -730,13 +766,14 @@ def test_bootstrap_expected_node_host_defaults_to_subscription_domain_for_web_en
             "confirm_install": True,
         }
     )
-    server = _server(expected_node_host="155.254.127.85")
+    server = _server(expected_node_host="198.51.100.85")
 
     vps_service._apply_bootstrap_server_metadata(server, payload)
 
-    assert server.expected_node_host == "us.example.com"
-    assert server.install_config["expected_node_host"] == "us.example.com"
-    assert vps_service._runtime_payload(payload)["expected_node_host"] == "us.example.com"
+    # 订阅域名只用于订阅入口，节点地址应始终使用服务器 IP
+    assert server.expected_node_host == "198.51.100.85"
+    assert server.install_config["expected_node_host"] == "198.51.100.85"
+    assert vps_service._runtime_payload(payload)["expected_node_host"] == "198.51.100.85"
 
 
 def test_generate_bootstrap_keypair_keeps_private_key_in_memory(tmp_path, monkeypatch):
@@ -1004,6 +1041,7 @@ menu
 
     assert "# ===== 入口 =====" not in script
     assert script.rstrip().endswith("deploy_native")
+    assert script.index("load_env || true") < script.index("export ENABLE_VLESS_REALITY=false")
     assert script.index("export ENABLE_VLESS_REALITY=false") < script.index("export ENABLE_VLESS_REALITY=true")
 
 
@@ -1044,8 +1082,8 @@ def test_resolve_sing_box_plus_script_path_uses_explicit_inventory_path(monkeypa
 
 
 def test_resolve_sing_box_plus_script_path_does_not_use_cwd_sibling_fallback(monkeypatch, tmp_path):
-    app_dir = tmp_path / "workspace" / "glwlg" / "app" / "StackPilot"
-    sibling_repo = tmp_path / "workspace" / "glwlg" / "Sing-Box-Plus"
+    app_dir = tmp_path / "workspace" / "org" / "app" / "StackPilot"
+    sibling_repo = tmp_path / "workspace" / "org" / "Sing-Box-Plus"
     app_dir.mkdir(parents=True)
     sibling_repo.mkdir(parents=True)
     (sibling_repo / "sing-box-plus.sh").write_text("#!/usr/bin/env bash\n# ===== 入口 =====\nmenu\n", encoding="utf-8")

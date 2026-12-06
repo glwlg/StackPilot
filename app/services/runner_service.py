@@ -1,18 +1,15 @@
 from __future__ import annotations
 
 import platform
-import base64
-import hashlib
-import hmac
-import io
+from contextlib import contextmanager
 import re
 import shlex
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Any
+from typing import Any, Iterator
 
 import paramiko
 from fastapi import HTTPException, status
@@ -20,6 +17,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Server, ServerCredential
 from app.services.credential_service import read_server_private_key
+from app.services.ssh_client import (
+    PinnedHostKeyPolicy as _PinnedHostKeyPolicy,
+    compare_host_key as _compare_host_key,
+    exec_command_output,
+    host_key_fingerprint as _host_key_fingerprint,
+    load_private_key as _load_private_key,
+    open_pinned_ssh_client as _open_pinned_ssh_client,
+    verify_connected_host_key as _verify_connected_host_key,
+)
 
 
 HIGH_RISK_COMMAND_PATTERN = re.compile(
@@ -88,6 +94,10 @@ class BaseRunner:
     def low_risk_command(self, command: str, *, timeout: int = 20, allow_composite: bool = False) -> RunnerResult:
         raise NotImplementedError
 
+    @contextmanager
+    def reuse_connection(self) -> Iterator[None]:
+        yield
+
 
 class LocalRunner(BaseRunner):
     def connection_probe(self) -> RunnerResult:
@@ -122,6 +132,45 @@ class SshRunner(BaseRunner):
         super().__init__(server)
         self.credential = credential
         self.private_key = private_key
+        self._shared_client: paramiko.SSHClient | None = None
+        self._reuse_depth: int = 0
+        self._client_lock = threading.Lock()
+
+    @contextmanager
+    def reuse_connection(self) -> Iterator[None]:
+        with self._client_lock:
+            self._reuse_depth += 1
+        try:
+            yield
+        finally:
+            with self._client_lock:
+                self._reuse_depth = max(0, self._reuse_depth - 1)
+                if self._reuse_depth == 0:
+                    self._close_shared_client_locked()
+
+    def _close_shared_client_locked(self) -> None:
+        if self._shared_client is not None:
+            try:
+                self._shared_client.close()
+            except Exception:
+                pass
+            self._shared_client = None
+
+    def _get_reusable_client(self, timeout: int) -> paramiko.SSHClient:
+        with self._client_lock:
+            client = self._shared_client
+            if client is not None:
+                get_transport = getattr(client, "get_transport", None)
+                if not callable(get_transport):
+                    return client
+                transport = get_transport()
+                if transport is not None and transport.is_active():
+                    return client
+                self._close_shared_client_locked()
+            self._shared_client = open_pinned_ssh_client(
+                self.server, self.credential, self.private_key, timeout=timeout,
+            )
+            return self._shared_client
 
     def connection_probe(self) -> RunnerResult:
         return self.low_risk_command("whoami", timeout=10)
@@ -129,18 +178,24 @@ class SshRunner(BaseRunner):
     def low_risk_command(self, command: str, *, timeout: int = 20, allow_composite: bool = False) -> RunnerResult:
         ensure_low_risk_command(command, allow_composite=allow_composite)
         started = time.perf_counter()
+        with self._client_lock:
+            reused = self._reuse_depth > 0
         client = None
         try:
-            client = open_pinned_ssh_client(self.server, self.credential, self.private_key, timeout=min(timeout, 12))
-            _stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
-            exit_code = stdout.channel.recv_exit_status()
-            out = stdout.read().decode("utf-8", errors="replace")
-            err = stderr.read().decode("utf-8", errors="replace")
+            if reused:
+                client = self._get_reusable_client(min(timeout, 12))
+            else:
+                client = open_pinned_ssh_client(self.server, self.credential, self.private_key, timeout=min(timeout, 12))
+            exit_code, out, err = exec_command_output(client, command, timeout=timeout)
         except (HTTPException, paramiko.AuthenticationException, paramiko.SSHException, OSError, TimeoutError, ValueError) as exc:
+            if reused:
+                with self._client_lock:
+                    if client is self._shared_client:
+                        self._close_shared_client_locked()
             detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
             return RunnerResult(status="failed", exit_code=1, stderr=str(detail), duration_ms=_duration_ms(started), detail={"transport": "ssh"})
         finally:
-            if client is not None:
+            if not reused and client is not None:
                 client.close()
         return RunnerResult(
             status="success" if exit_code == 0 else "failed",
@@ -170,7 +225,7 @@ async def _credential_for_runner(session: AsyncSession, server: Server) -> Serve
 
 
 def is_local_server(server: Server) -> bool:
-    return server.auth_type == "local-docker-socket" or server.host in {"localhost", "127.0.0.1", "::1"}
+    return server.auth_type == "local-docker-socket"
 
 
 def ensure_trusted_host_key(credential: ServerCredential) -> None:
@@ -187,25 +242,16 @@ def open_pinned_ssh_client(
 ) -> paramiko.SSHClient:
     ensure_trusted_host_key(credential)
     expected_fingerprint = credential.host_key_fingerprint or ""
-    client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(_PinnedHostKeyPolicy(expected_fingerprint))
-    try:
-        client.connect(
-            hostname=server.host,
-            port=int(server.port or 22),
-            username=credential.username or server.ssh_user or "root",
-            pkey=_load_private_key(private_key),
-            timeout=timeout,
-            banner_timeout=timeout,
-            auth_timeout=timeout,
-            look_for_keys=False,
-            allow_agent=False,
-        )
-        _verify_connected_host_key(client, expected_fingerprint)
-    except Exception:
-        client.close()
-        raise
-    return client
+    return _open_pinned_ssh_client(
+        hostname=server.host,
+        port=int(server.port or 22),
+        username=credential.username or server.ssh_user or "root",
+        private_key=private_key,
+        expected_fingerprint=expected_fingerprint,
+        timeout=timeout,
+        key_loader=_load_private_key,
+        host_key_verifier=_verify_connected_host_key,
+    )
 
 
 def ensure_low_risk_command(command: str, *, allow_composite: bool = False) -> None:
@@ -254,47 +300,3 @@ def _duration_ms(started: float) -> int:
 
 def local_systemd_available() -> bool:
     return shutil.which("systemctl") is not None
-
-
-class _PinnedHostKeyPolicy(paramiko.MissingHostKeyPolicy):
-    def __init__(self, expected_fingerprint: str) -> None:
-        self.expected_fingerprint = expected_fingerprint
-
-    def missing_host_key(self, client: paramiko.SSHClient, hostname: str, key: paramiko.PKey) -> None:
-        _compare_host_key(key, self.expected_fingerprint)
-        client.get_host_keys().add(hostname, key.get_name(), key)
-
-
-def _load_private_key(private_key: str) -> paramiko.PKey:
-    key_classes = [
-        paramiko.RSAKey,
-        paramiko.ECDSAKey,
-        paramiko.Ed25519Key,
-        getattr(paramiko, "DSSKey", None),
-    ]
-    errors = []
-    for key_class in [item for item in key_classes if item is not None]:
-        try:
-            return key_class.from_private_key(io.StringIO(private_key))
-        except (paramiko.SSHException, ValueError) as exc:
-            errors.append(str(exc))
-    raise ValueError("SSH 私钥无法用于远程连接：" + "; ".join(errors[:2]))
-
-
-def _verify_connected_host_key(client: paramiko.SSHClient, expected_fingerprint: str) -> None:
-    transport = client.get_transport()
-    key = transport.get_remote_server_key() if transport else None
-    _compare_host_key(key, expected_fingerprint)
-
-
-def _compare_host_key(key: paramiko.PKey | None, expected_fingerprint: str) -> None:
-    if key is None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="未获取到目标服务器主机指纹")
-    actual = _host_key_fingerprint(key)
-    if not expected_fingerprint or not hmac.compare_digest(actual, expected_fingerprint):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="目标服务器主机指纹不匹配")
-
-
-def _host_key_fingerprint(key: paramiko.PKey) -> str:
-    digest = hashlib.sha256(key.asbytes()).digest()
-    return "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")

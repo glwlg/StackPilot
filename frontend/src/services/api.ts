@@ -23,6 +23,8 @@ api.interceptors.request.use((config) => {
   return config
 })
 
+let redirectingToLogin = false
+
 api.interceptors.response.use(
   (response) => response,
   (error) => {
@@ -31,6 +33,20 @@ api.interceptors.response.use(
     const url = String(error.config?.url || '')
     const status = error.response?.status
     const silentAuthProbe = status === 401 && url.includes('/auth/me')
+    if (status === 401 && !url.includes('/auth/login') && !url.includes('/bootstrap') && !silentAuthProbe) {
+      localStorage.removeItem('stackpilot_token')
+      if (!redirectingToLogin && !window.location.hash.startsWith('#/login')) {
+        redirectingToLogin = true
+        void Promise.all([import('@/stores/auth'), import('@/router')])
+          .then(([{ useAuthStore }, { default: router }]) => {
+            useAuthStore().logout()
+            return router.replace('/login')
+          })
+          .finally(() => {
+            redirectingToLogin = false
+          })
+      }
+    }
     if (!silentAuthProbe && !error.config?.skipGlobalError) {
       notifyError(error.message)
     }

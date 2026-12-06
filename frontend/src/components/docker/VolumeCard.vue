@@ -37,7 +37,7 @@ const remainingContainers = computed(() => Math.max(props.row.containers.length 
     </div>
 
     <div class="volume-card-status">
-      <StatusBadge :status="row.in_use ? 'running' : 'available'" :label="row.in_use ? '使用中' : '当前未挂载'" />
+      <StatusBadge :status="row.in_use ? 'running' : 'unmounted'" :label="row.in_use ? '使用中' : '当前未挂载'" />
       <strong>{{ row.size === null || row.size === undefined ? '--' : formatBytes(row.size) }}</strong>
     </div>
 

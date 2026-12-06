@@ -7,6 +7,7 @@ import { Plug, PlugZap, RefreshCw, Trash2 } from 'lucide-vue-next'
 import '@xterm/xterm/css/xterm.css'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
+import { containerBadgeStatus, containerStatusLabel } from '@/components/docker/containerStatus'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
 import { useAuthStore } from '@/stores/auth'
@@ -302,13 +303,13 @@ onBeforeUnmount(() => {
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
 
     <div v-if="detail" class="metric-grid terminal-status-grid">
-      <section class="metric-card"><div><div class="metric-label">状态</div><div class="metric-value"><StatusBadge :status="detail.status" /></div></div></section>
+      <section class="metric-card"><div><div class="metric-label">状态</div><div class="metric-value"><StatusBadge :status="containerBadgeStatus(detail)" :label="containerStatusLabel(detail)" /></div></div></section>
       <section class="metric-card"><div><div class="metric-label">连接</div><div class="metric-value"><StatusBadge :status="statusKind" :label="statusLabel" /></div></div></section>
       <section class="metric-card"><div><div class="metric-label">Shell</div><div class="metric-value metric-value-sm">{{ shellLabel }}</div></div></section>
       <section class="metric-card"><div><div class="metric-label">容器</div><div class="metric-value metric-value-sm">{{ detail.short_id }}</div></div></section>
     </div>
     <div v-if="detail" class="terminal-status-summary">
-      <StatusBadge :status="detail.status" />
+      <StatusBadge :status="containerBadgeStatus(detail)" :label="containerStatusLabel(detail)" />
       <span>{{ statusLabel }}</span>
       <span class="mono">{{ shellLabel }}</span>
       <span class="mono text-ellipsis">{{ detail.short_id }}</span>

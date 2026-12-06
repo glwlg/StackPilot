@@ -2,9 +2,9 @@
 - No actionable P0/P1/P2 visual mismatches remain for the marketplace launchpad implementation.
 
 **Evidence**
-- Source visual truth path: `P:\workspace\glwlg\app\StackPilot\.codex-audit\marketplace-launchpad-source-2026-07-05\source-install-launchpad.png`
-- Implementation screenshot path: `P:\workspace\glwlg\app\StackPilot\.codex-audit\marketplace-launchpad-source-2026-07-05\implementation-final.png`
-- Full-view comparison evidence: `P:\workspace\glwlg\app\StackPilot\.codex-audit\marketplace-launchpad-source-2026-07-05\design-vs-implementation.png`
+- Source visual truth path: `.codex-audit/marketplace-launchpad-source-2026-07-05/source-install-launchpad.png`
+- Implementation screenshot path: `.codex-audit/marketplace-launchpad-source-2026-07-05/implementation-final.png`
+- Full-view comparison evidence: `.codex-audit/marketplace-launchpad-source-2026-07-05/design-vs-implementation.png`
 - Viewport: `1440 x 1024`
 - State: authenticated local QA session, `/#/marketplace`
 

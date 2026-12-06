@@ -120,3 +120,39 @@ def test_open_container_exec_session_rejects_stopped_container(monkeypatch):
     assert exc.value.status_code == 409
     assert exc.value.detail == "容器当前不是运行状态，不能打开终端"
     assert client.api.exec_create_payload is None
+
+
+def test_open_container_exec_session_unwraps_readonly_socketio(monkeypatch):
+    left, right = socket.socketpair()
+    fp = left.makefile("rb")
+    try:
+        raw_sio = fp.raw
+        assert isinstance(raw_sio, socket.SocketIO)
+        client = _FakeClient()
+        client.api.exec_socket = raw_sio
+        monkeypatch.setattr(docker_service, "get_docker_client", lambda: client)
+
+        session = docker_service.open_container_exec_session("demo", cols=80, rows=24)
+        assert session.socket is left
+        assert session.raw_socket is raw_sio
+        assert left.gettimeout() == pytest.approx(0.2)
+
+        # Writing input must go through the underlying socket instead of raising UnsupportedOperation on SocketIO
+        session.write_input("echo ok\n")
+        assert session.closed is False
+        assert right.recv(64) == b"echo ok\n"
+
+        # Idle reads must time out quickly (0.2s) and return None without closing
+        assert session.read_output() is None
+        assert session.closed is False
+
+        # Output from container is read cleanly
+        right.sendall(b"ok\r\n")
+        assert session.read_output() == b"ok\r\n"
+
+        session.close()
+        assert session.closed is True
+    finally:
+        fp.close()
+        left.close()
+        right.close()

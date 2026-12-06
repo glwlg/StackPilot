@@ -1,0 +1,16 @@
+[Unit]
+Description=Prevent aTrust private traffic looping through Mihomo
+Requires=docker.service
+After=docker.service
+Before=mihomo.service
+
+[Service]
+Type=simple
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStartPre=/usr/bin/python3 /opt/stackpilot/scripts/gateway/atrust_bypass.py --image atrust --network bridge --bridge docker0 --once
+ExecStart=/usr/bin/python3 /opt/stackpilot/scripts/gateway/atrust_bypass.py --image atrust --network bridge --bridge docker0
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target docker.service

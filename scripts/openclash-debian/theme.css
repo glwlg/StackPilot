@@ -1,0 +1,175 @@
+/* StackPilot theme for the isolated OpenClash LuCI runtime. */
+html,
+body {
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  background: #f4f4f5;
+  color: #18181b;
+  font-family: Inter, system-ui, -apple-system, "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+body { display: block; overflow-x: hidden; overflow-y: hidden; }
+body > header, body > footer { display: none; }
+#maincontent.container { width: 100%; max-width: none; margin: 0; }
+#tabmenu { overflow-x: auto; background: #fff; border-bottom: 1px solid #e4e4e7; }
+#tabmenu .tabs {
+  display: flex; flex-wrap: nowrap; gap: 4px; min-width: max-content; margin: 0;
+  padding: 0 22px; background: none;
+}
+#tabmenu .tabs > li,
+#tabmenu .tabs > li:not(.active) {
+  display: block; flex: 0 0 auto; height: auto; max-width: none; margin: 0;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: #52525b;
+}
+#tabmenu .tabs > li.active { border-bottom-color: #2563eb; color: #1d4ed8; }
+#tabmenu .tabs > li > a {
+  display: block; padding: 12px 13px; color: inherit; font-weight: 500;
+  line-height: 20px; text-decoration: none;
+}
+#tabmenu .tabs > li:hover { color: #1d4ed8; }
+#tabmenu .tabs > li.active > a { font-weight: 600; }
+
+#maincontent > form,
+#maincontent > .cbi-map,
+#maincontent > .main,
+#maincontent > .container { margin: 0; padding: 22px 24px 8px; }
+#maincontent h2 { margin: 0 0 18px; color: #18181b; font-size: 18px; font-weight: 650; line-height: 1.3; }
+#maincontent h3, #maincontent legend { color: #18181b; font-size: 14px; font-weight: 600; }
+#maincontent .cbi-map-descr, #maincontent .cbi-value-description, #maincontent .cbi-section-descr { color: #71717a; }
+#maincontent .cbi-section { min-width: 0; margin: 0 0 16px; }
+#maincontent .cbi-section-node { min-width: 0; }
+#maincontent .cbi-value { display: flex; align-items: flex-start; gap: 16px; margin: 0; padding: 14px 0; border-bottom: 1px solid #f1f1f3; }
+#maincontent .cbi-value:last-child { border-bottom: 0; }
+#maincontent .cbi-value label.cbi-value-title { flex: 0 0 180px; padding: 7px 0 0; color: #3f3f46; font-weight: 500; text-align: left; }
+#maincontent .cbi-value-field { min-width: 0; flex: 1; margin: 0; }
+#maincontent input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="hidden"]),
+#maincontent select, #maincontent textarea, #maincontent .cbi-dropdown:not(.btn):not(.cbi-button) {
+  max-width: 100%; min-height: 34px; padding: 6px 9px; border: 1px solid #d4d4d8;
+  border-radius: 6px; background: #fff; color: #27272a; font-size: 13px; line-height: 1.4;
+}
+#maincontent textarea { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; }
+#maincontent input:focus, #maincontent textarea:focus, #maincontent select:focus { border-color: #2563eb; outline: 2px solid rgba(37, 99, 235, .15); outline-offset: 0; }
+#maincontent input[type="checkbox"], #maincontent input[type="radio"] { accent-color: #2563eb; }
+#maincontent .btn, #maincontent .cbi-button {
+  min-height: 32px; padding: 5px 10px; border: 1px solid #d4d4d8; border-radius: 6px;
+  background: #fff; color: #3f3f46; font-size: 12px; line-height: 20px; text-shadow: none;
+}
+#maincontent .btn:hover, #maincontent .cbi-button:hover { border-color: #a1a1aa; background: #fafafa; }
+#maincontent .cbi-button-apply, #maincontent .cbi-button-edit, #maincontent .cbi-button-save {
+  border-color: #2563eb; background: #2563eb; color: #fff;
+}
+#maincontent .cbi-button-apply:hover, #maincontent .cbi-button-edit:hover, #maincontent .cbi-button-save:hover { background: #1d4ed8; color: #fff; }
+#maincontent .cbi-button-remove { border-color: #fecaca; background: #fff; color: #dc2626; }
+#maincontent .cbi-button-remove:hover { background: #fef2f2; color: #b91c1c; }
+#maincontent .table { width: 100%; margin: 0; border-collapse: collapse; }
+#maincontent .table .th { padding: 11px 12px; border-color: #e4e4e7; background: #fafafa; color: #71717a; font-size: 12px; font-weight: 500; }
+#maincontent .table .td { padding: 11px 12px; border-color: #f0f0f2; background: #fff; color: #27272a; }
+#maincontent .table .tr:hover .td { background: #fafafa; }
+#maincontent .cbi-section-actions { white-space: nowrap; }
+#maincontent .cbi-section-actions .cbi-button { margin: 2px; }
+#maincontent .cbi-page-actions { margin: 16px 0; padding: 14px; border: 1px solid #e4e4e7; border-radius: 8px; background: #fff; }
+
+#maincontent .cbi-tabmenu {
+  display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 16px; padding: 6px;
+  border: 1px solid #e4e4e7; border-radius: 8px; background: #fff;
+}
+#maincontent .cbi-tabmenu > li, #maincontent .cbi-tabmenu > li.cbi-tab-disabled {
+  height: auto; max-width: none; margin: 0; border: 0; border-radius: 6px; background: none; color: #52525b;
+}
+#maincontent .cbi-tabmenu > li.cbi-tab { background: #eff6ff; color: #1d4ed8; }
+#maincontent .cbi-tabmenu > li > a { padding: 5px 10px; line-height: 22px; text-decoration: none; }
+body[data-page$="-settings"] #maincontent .cbi-section-node,
+body[data-page$="-config-overwrite"] #maincontent .cbi-section-node {
+  padding: 8px 18px; border: 1px solid #e4e4e7; border-radius: 8px; background: #fff;
+}
+body[data-page$="-settings"] #maincontent .cbi-section-node .cbi-section-node,
+body[data-page$="-config-overwrite"] #maincontent .cbi-section-node .cbi-section-node {
+  padding: 0; border: 0; border-radius: 0;
+}
+body[data-page$="-settings"] #maincontent .cbi-section-node:has(> #cbi-debian_openclash_settings-settings) {
+  display: grid; grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr); gap: 16px;
+  padding: 0; border: 0; background: transparent;
+}
+body[data-page$="-settings"] #maincontent .cbi-section-node > .cbi-tabmenu {
+  grid-column: 1 / -1; margin: 0;
+}
+body[data-page$="-settings"] #cbi-debian_openclash_settings-settings {
+  grid-column: 1 / -1; min-width: 0; padding: 8px 18px;
+  border: 1px solid #e4e4e7; border-radius: 8px; background: #fff;
+}
+body[data-page$="-settings"] .cbi-section-node:has(> .cbi-tabmenu .cbi-tab[data-tab="operation"]) > #cbi-debian_openclash_settings-settings {
+  grid-column: 1;
+}
+body[data-page$="-settings"] .cbi-tabcontainer[data-tab="operation"]::before {
+  display: block; padding: 8px 0 14px; border-bottom: 1px solid #f1f1f3;
+  color: #18181b; content: "运行模式与核心网络"; font-size: 14px; font-weight: 600;
+}
+body[data-page$="-settings"] .cbi-tabcontainer select { width: min(100%, 600px); }
+body[data-page$="-settings"] .oc-settings-shortcuts { display: none; align-content: start; gap: 14px; min-width: 0; }
+body[data-page$="-settings"] .cbi-section-node:has(> .cbi-tabmenu .cbi-tab[data-tab="operation"]) > .oc-settings-shortcuts {
+  display: grid; grid-column: 2;
+}
+body[data-page$="-settings"] .oc-settings-shortcuts section {
+  padding: 16px 18px; border: 1px solid #e4e4e7; border-radius: 8px; background: #fff;
+}
+body[data-page$="-settings"] .oc-settings-shortcuts h3 { margin: 0; padding-bottom: 12px; border-bottom: 1px solid #f1f1f3; }
+body[data-page$="-settings"] .oc-settings-shortcuts p { margin: 12px 0; color: #71717a; }
+body[data-page$="-settings"] .oc-settings-shortcuts button {
+  padding: 0; border: 0; background: transparent; color: #2563eb; font-size: 13px; font-weight: 500;
+}
+body[data-page$="-settings"] .oc-settings-shortcuts button:hover { color: #1d4ed8; }
+
+body[data-page$="-config-subscribe"] #cbi-openclash > h2 { margin-bottom: 14px; }
+body[data-page$="-config-subscribe"] #cbi-openclash-openclash {
+  padding: 16px 18px; border: 1px solid #e4e4e7; border-radius: 8px; background: #fff;
+}
+body[data-page$="-config-subscribe"] #cbi-openclash-openclash::before {
+  display: block; margin-bottom: 14px; color: #18181b; content: "自动更新"; font-size: 14px; font-weight: 600;
+}
+body[data-page$="-config-subscribe"] #cbi-openclash-config {
+  display: grid; grid-template-columns: repeat(4, minmax(140px, 1fr)); gap: 14px;
+}
+body[data-page$="-config-subscribe"] #cbi-openclash-config > .cbi-value {
+  display: flex; flex-direction: column; gap: 6px; padding: 0; border: 0;
+}
+body[data-page$="-config-subscribe"] #cbi-openclash-config > .cbi-value > label.cbi-value-title { flex: auto; padding: 0; }
+body[data-page$="-config-subscribe"] #cbi-openclash-config > .cbi-value > .cbi-value-field { align-self: stretch; }
+body[data-page$="-config-subscribe"] #cbi-openclash-config select { width: 100%; }
+body[data-page$="-config-subscribe"] #cbi-openclash-config_subscribe {
+  position: relative; overflow-x: auto; padding: 0; border: 1px solid #e4e4e7; border-radius: 8px; background: #fff;
+}
+body[data-page$="-config-subscribe"] #cbi-openclash-config_subscribe > h3 { margin: 0; padding: 19px 125px 19px 18px; }
+body[data-page$="-config-subscribe"] #cbi-openclash-config_subscribe .cbi-section-create { position: absolute; top: 12px; right: 16px; margin: 0; padding: 0; }
+body[data-page$="-config-subscribe"] #cbi-openclash-config_subscribe .cbi-button-add { border-color: #2563eb; background: #2563eb; color: #fff; }
+body[data-page$="-config-subscribe"] #cbi-openclash-config_subscribe .table { min-width: 810px; }
+body[data-page$="-config-subscribe"] #cbi-openclash-config_subscribe .tr:has(input[type="checkbox"]:checked) .td { background: #f5f9ff; }
+body[data-page$="-config-subscribe"] #cbi-openclash-config_subscribe textarea { width: 245px; min-height: 40px; resize: vertical; }
+body[data-page$="-config-subscribe"] #cbi-openclash-config_subscribe .oc-address-mask { width: 155px; }
+body[data-page$="-config-subscribe"] #cbi-openclash-config_subscribe .oc-address-toggle {
+  min-height: 32px; margin-left: 5px; padding: 4px 8px; border: 0; border-radius: 5px; background: transparent; color: #2563eb;
+}
+body[data-page$="-config-subscribe"] #cbi-openclash-config_subscribe .oc-address-toggle:hover { background: #eff6ff; }
+body[data-page$="-config-subscribe"] #cbi-openclash-config_subscribe .oc-address-input[hidden],
+body[data-page$="-config-subscribe"] #cbi-openclash-config_subscribe .oc-address-mask[hidden] { display: none !important; }
+body[data-page$="-config-subscribe"] #cbi-table-table {
+  overflow: hidden; border: 1px solid #e4e4e7; border-radius: 8px; background: #fff;
+}
+
+@media (max-width: 900px) {
+  body[data-page$="-settings"] #maincontent .cbi-section-node:has(> #cbi-debian_openclash_settings-settings) { grid-template-columns: 1fr; }
+  body[data-page$="-settings"] .cbi-section-node:has(> .cbi-tabmenu .cbi-tab[data-tab="operation"]) > .oc-settings-shortcuts { grid-column: 1; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  body[data-page$="-config-subscribe"] #cbi-openclash-config { grid-template-columns: repeat(2, minmax(130px, 1fr)); }
+}
+@media (max-width: 620px) {
+  #maincontent > form, #maincontent > .cbi-map, #maincontent > .main, #maincontent > .container { padding: 16px 14px 8px; }
+  #tabmenu .tabs { padding: 0 8px; }
+  #maincontent .cbi-value { flex-direction: column; gap: 6px; }
+  #maincontent .cbi-value label.cbi-value-title { flex: auto; padding: 0; }
+  #maincontent .cbi-value-field { width: 100%; }
+  body[data-page$="-settings"] .cbi-section-node:has(> .cbi-tabmenu .cbi-tab[data-tab="operation"]) > .oc-settings-shortcuts { grid-template-columns: 1fr; }
+  body[data-page$="-config-subscribe"] #cbi-openclash-config { grid-template-columns: 1fr; }
+}

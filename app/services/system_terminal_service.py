@@ -45,19 +45,19 @@ class TerminalInputGuard:
     def __init__(self, *, max_buffer: int = 4000) -> None:
         self._buffer = ""
         self._max_buffer = max(80, max_buffer)
+        self._escape_state = ""
 
     def feed(self, data: str) -> list[TerminalInputDecision]:
         decisions: list[TerminalInputDecision] = []
         control_buffer: list[str] = []
         for char in data:
             if char in {"\x03", "\x04"}:
+                self._escape_state = ""
                 self._buffer = ""
                 control_buffer.append(char)
                 continue
-            if char in {"\b", "\x7f"}:
-                self._buffer = self._buffer[:-1]
-                continue
             if char in {"\r", "\n"}:
+                self._escape_state = ""
                 if control_buffer:
                     decisions.append(TerminalInputDecision(write_data="".join(control_buffer)))
                     control_buffer = []
@@ -70,6 +70,29 @@ class TerminalInputGuard:
                     decisions.append(TerminalInputDecision(write_data=submitted))
                 continue
             if char == "\x1b":
+                self._escape_state = "esc"
+                continue
+            if self._escape_state:
+                if self._escape_state == "esc":
+                    if char == "[":
+                        self._escape_state = "csi"
+                    elif char == "]":
+                        self._escape_state = "osc"
+                    elif char == "O":
+                        self._escape_state = "ss3"
+                    else:
+                        self._escape_state = ""
+                elif self._escape_state == "csi":
+                    if 0x40 <= ord(char) <= 0x7E:
+                        self._escape_state = ""
+                elif self._escape_state == "osc":
+                    if char == "\x07":
+                        self._escape_state = ""
+                elif self._escape_state == "ss3":
+                    self._escape_state = ""
+                continue
+            if char in {"\b", "\x7f"}:
+                self._buffer = self._buffer[:-1]
                 continue
             if len(self._buffer) < self._max_buffer:
                 self._buffer += char
@@ -106,12 +129,14 @@ class SystemTerminalSession:
     def pid(self) -> int:
         return int(self.process.pid or 0)
 
-    def read_output(self, size: int = 4096) -> bytes | None:
+    def read_output(self, size: int = 4096, timeout: float = 0.0) -> bytes | None:
         if self.closed:
             return b""
         if self.master_fd is not None:
-            return self._read_pty_output(size)
+            return self._read_pty_output(size, timeout=timeout)
         try:
+            if timeout > 0:
+                return self.output_queue.get(timeout=timeout)
             return self.output_queue.get_nowait()
         except queue.Empty:
             if self.process.poll() is not None:
@@ -174,10 +199,10 @@ class SystemTerminalSession:
                     pass
         self._release_once()
 
-    def _read_pty_output(self, size: int) -> bytes | None:
+    def _read_pty_output(self, size: int, *, timeout: float = 0.0) -> bytes | None:
         assert self.master_fd is not None
         try:
-            readable, _, _ = select.select([self.master_fd], [], [], 0)
+            readable, _, _ = select.select([self.master_fd], [], [], max(0.0, timeout))
         except (OSError, ValueError):
             self.closed = True
             self._release_once()
@@ -234,7 +259,7 @@ class ParamikoTerminalSession:
     def pid(self) -> int:
         return 0
 
-    def read_output(self, size: int = 4096) -> bytes | None:
+    def read_output(self, size: int = 4096, timeout: float = 0.0) -> bytes | None:
         if self.closed:
             return b""
         try:
@@ -246,6 +271,19 @@ class ParamikoTerminalSession:
                 self.closed = True
                 self._release_once()
                 return b""
+            if timeout > 0:
+                try:
+                    select.select([self.channel], [], [], timeout)
+                except (AttributeError, TypeError, ValueError, OSError):
+                    pass
+                if self.channel.recv_ready():
+                    return self.channel.recv(size)
+                if self.channel.recv_stderr_ready():
+                    return self.channel.recv_stderr(size)
+                if self.channel.exit_status_ready():
+                    self.closed = True
+                    self._release_once()
+                    return b""
         except (OSError, paramiko.SSHException):
             self.closed = True
             self._release_once()

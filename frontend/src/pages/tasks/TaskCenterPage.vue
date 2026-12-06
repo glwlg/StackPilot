@@ -4,6 +4,8 @@ import { RefreshCw } from 'lucide-vue-next'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
+import WorkspaceTabs from '@/components/shared/WorkspaceTabs.vue'
+import { TASKS_WORKSPACE_TABS } from '@/data/workspaceTabs'
 import { formatDate } from '@/components/shared/Formatters'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
@@ -33,9 +35,10 @@ onMounted(load)
 
 <template>
   <section class="page">
-    <PageHeader title="任务中心" description="查看后台任务、批量任务和对话运维任务。">
-      <button class="btn" type="button" :disabled="loading" @click="load"><RefreshCw :size="17" />刷新</button>
+    <PageHeader title="任务中心" description="查看后台任务与批量任务记录。">
+      <button class="btn" type="button" :disabled="loading" @click="load"><RefreshCw :size="16" aria-hidden="true" />刷新</button>
     </PageHeader>
+    <WorkspaceTabs :items="TASKS_WORKSPACE_TABS" aria-label="任务工作区" />
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
 
     <section class="panel">
@@ -51,7 +54,7 @@ onMounted(load)
             <tr v-for="batch in batches" :key="batch.id">
               <td><strong>{{ batch.title }}</strong></td>
               <td><StatusBadge :status="batch.status" /></td>
-              <td><StatusBadge :status="batch.risk_level" :label="batch.risk_level" /></td>
+              <td><StatusBadge :status="batch.risk_level" /></td>
               <td>{{ batch.summary?.success || 0 }} 成功 / {{ batch.summary?.failed || 0 }} 失败 / {{ batch.summary?.total || 0 }} 总数</td>
               <td>{{ formatDate(batch.created_at) }}</td>
               <td><RouterLink class="btn" :to="`/batch/${batch.id}`">查看</RouterLink></td>
@@ -72,7 +75,7 @@ onMounted(load)
               <td><strong>{{ task.title }}</strong></td>
               <td>{{ task.source || task.task_type || '--' }}</td>
               <td><StatusBadge :status="task.status" /></td>
-              <td><StatusBadge :status="task.risk_level" :label="task.risk_level" /></td>
+              <td><StatusBadge :status="task.risk_level" /></td>
               <td>{{ task.server_id || '--' }}</td>
               <td>{{ task.created_at ? formatDate(task.created_at) : '--' }}</td>
             </tr>

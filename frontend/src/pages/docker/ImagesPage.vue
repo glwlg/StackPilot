@@ -7,7 +7,9 @@ import DataTable from '@/components/shared/DataTable.vue'
 import EmptyState from '@/components/shared/EmptyState.vue'
 import ErrorState from '@/components/shared/ErrorState.vue'
 import LoadingState from '@/components/shared/LoadingState.vue'
+import WorkspaceTabs from '@/components/shared/WorkspaceTabs.vue'
 import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
+import { DOCKER_WORKSPACE_TABS } from '@/data/workspaceTabs'
 import { useRouteQueryState } from '@/composables/useRouteQueryState'
 import { formatBytes, formatDate } from '@/components/shared/Formatters'
 import { formatError } from '@/services/api'
@@ -20,6 +22,7 @@ const cleanupPlan = ref<any | null>(null)
 const error = ref('')
 const status = ref('')
 const imageName = ref('')
+const registryConfigDir = ref('')
 const pendingDelete = ref<any | null>(null)
 const pendingBatchDelete = ref(false)
 const pendingPull = ref(false)
@@ -36,6 +39,7 @@ useRouteQueryState('q', query, { defaultValue: '' })
 
 const loading = computed(() => loadingImages.value || loadingPlan.value)
 const trimmedImageName = computed(() => imageName.value.trim())
+const isRemoteTarget = computed(() => target.selectedServers.length === 1 && target.selectedServers[0]?.auth_type !== 'local-docker-socket')
 const dockerActionBlocked = computed(() => Boolean(error.value) || loading.value)
 const canPreparePull = computed(() => Boolean(trimmedImageName.value) && !dockerActionBlocked.value && !pulling.value)
 const filteredRows = computed(() => {
@@ -178,7 +182,7 @@ async function confirmPull() {
   pulling.value = true
   try {
     const image = trimmedImageName.value
-    await stackpilotApi.pullImage(image, target.scope)
+    await stackpilotApi.pullImage(image, target.scope, isRemoteTarget.value ? registryConfigDir.value.trim() : '')
     imageName.value = ''
     pendingPull.value = false
     await load(false)
@@ -250,11 +254,20 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="page">
-    <PageHeader title="镜像" description="查看 Docker 镜像标签、大小和创建时间。">
-      <input v-model="imageName" class="input w-280" placeholder="镜像名，例如 nginx:latest" />
-      <button class="btn btn-primary" :disabled="!canPreparePull" @click="pendingPull = true"><Download :size="17" />拉取镜像</button>
-      <button class="btn" :disabled="loading" @click="() => load()"><RefreshCw :size="17" />刷新</button>
+    <PageHeader title="镜像" description="查看 Docker 镜像标签、大小、空间清理与镜像拉取。">
+      <button class="btn" :disabled="loading" @click="() => load()"><RefreshCw :size="16" />刷新</button>
     </PageHeader>
+    <WorkspaceTabs :items="DOCKER_WORKSPACE_TABS" aria-label="Docker 工作区" />
+    <section class="panel images-pull-bar">
+      <div class="images-pull-copy">
+        <strong>拉取远程镜像</strong>
+        <span class="muted">支持 Docker Hub、GHCR 或自建仓库标签</span>
+      </div>
+      <div class="toolbar">
+        <input v-model="imageName" class="input w-280" placeholder="镜像名，例如 nginx:latest" />
+        <button class="btn btn-primary btn-small" :disabled="!canPreparePull" @click="pendingPull = true"><Download :size="15" />拉取镜像</button>
+      </div>
+    </section>
     <ErrorState v-if="error" title="镜像扫描失败" :message="error">
       <button class="btn" type="button" @click="() => load()">重试</button>
       <span class="muted">恢复 Docker 连接后可执行镜像拉取和删除。</span>
@@ -325,12 +338,9 @@ onBeforeUnmount(() => {
         <h2 class="panel-title">镜像清单</h2>
         <div class="toolbar">
           <span v-if="rows.length" class="muted">显示 {{ filteredRows.length }} / {{ matchedCount }}</span>
-          <div class="field w-260">
-            <label>搜索</label>
-            <div class="toolbar gap-0">
-              <Search :size="16" class="muted" />
-              <input v-model="query" class="input" placeholder="标签或镜像 ID" />
-            </div>
+          <div class="search-input-wrap">
+            <Search :size="15" class="search-input-icon" aria-hidden="true" />
+            <input v-model="query" class="input search-input-field" placeholder="搜索标签或镜像 ID…" aria-label="搜索镜像" />
           </div>
         </div>
       </div>
@@ -358,7 +368,13 @@ onBeforeUnmount(() => {
       :confirm-disabled="!canPreparePull"
       @close="pendingPull = false"
       @confirm="confirmPull"
-    />
+    >
+      <div v-if="isRemoteTarget" class="field">
+        <label>目标机 Docker 认证目录（可选）</label>
+        <input v-model="registryConfigDir" class="input mono" placeholder="/home/user/.docker" :disabled="pulling" />
+        <small class="muted">私有仓库填写目标机上包含 config.json 的目录。</small>
+      </div>
+    </ActionConfirmDialog>
     <ActionConfirmDialog
       :open="Boolean(pendingDelete)"
       title="删除镜像"

@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import { Copy, Plug, PlugZap, RefreshCw, Trash2 } from 'lucide-vue-next'
 import '@xterm/xterm/css/xterm.css'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
+import WorkspaceTabs from '@/components/shared/WorkspaceTabs.vue'
 import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
+import { TERMINAL_WORKSPACE_TABS } from '@/data/workspaceTabs'
 import { useAuthStore } from '@/stores/auth'
 import { useTargetStore } from '@/stores/target'
 import { targetScopeParam } from '@/services/stackpilot'
@@ -305,6 +307,13 @@ onMounted(async () => {
   window.addEventListener('resize', handleWindowResize)
 })
 
+watch(() => target.scopeQuery, () => {
+  if (isConnected.value || isBusy.value || socket.value) {
+    disconnectTerminal()
+  }
+  error.value = ''
+})
+
 onBeforeUnmount(() => {
   manualDisconnect = true
   const activeSocket = socket.value
@@ -318,79 +327,56 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="page terminal-page">
-    <PageHeader title="系统终端" description="连接当前目标服务器，执行交互式命令。">
-      <button class="btn" type="button" @click="refreshTerminal"><RefreshCw :size="17" />刷新</button>
+    <PageHeader title="系统终端" description="直连当前目标节点执行交互式 Shell，高风险命令受安全边界保护。">
+      <button class="btn" type="button" @click="refreshTerminal"><RefreshCw :size="16" aria-hidden="true" />重置视图</button>
     </PageHeader>
+    <WorkspaceTabs :items="TERMINAL_WORKSPACE_TABS" aria-label="终端工作区" />
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
-    <div class="alert alert-warning">
-      <strong>执行权限</strong>
-      <span>{{ permissionWarning }}</span>
-    </div>
-
-    <div class="metric-grid terminal-status-grid">
-      <section class="metric-card"><div><div class="metric-label">连接</div><div class="metric-value"><StatusBadge :status="statusKind" :label="statusLabel" /></div></div></section>
-      <section class="metric-card"><div><div class="metric-label">执行用户</div><div class="metric-value terminal-metric-text mono">{{ effectiveUserLabel }}</div></div></section>
-      <section class="metric-card"><div><div class="metric-label">Shell</div><div class="metric-value terminal-metric-text">{{ shellLabel }}</div></div></section>
-      <section class="metric-card terminal-path-card">
-        <div>
-          <div class="metric-label">工作目录</div>
-          <div class="terminal-path-row">
-            <code class="terminal-path-text" :title="activeWorkdirLabel">{{ activeWorkdirLabel }}</code>
-            <button class="btn btn-small" type="button" @click="copyValue('cwd', activeWorkdirLabel)">
-              <Copy :size="14" />
-              {{ copiedField === 'cwd' ? '已复制' : '复制' }}
-            </button>
-          </div>
-        </div>
-      </section>
-      <section class="metric-card"><div><div class="metric-label">PID</div><div class="metric-value terminal-metric-text">{{ pid || '--' }}</div></div></section>
-    </div>
-    <div class="terminal-status-summary">
-      <StatusBadge :status="statusKind" :label="statusLabel" />
-      <span class="mono text-ellipsis">{{ effectiveUserLabel }}</span>
-      <span class="mono text-ellipsis">{{ shellLabel }}</span>
-      <span class="mono text-ellipsis">{{ activeWorkdirLabel }}</span>
-    </div>
 
     <TargetCapabilityGate capability="ssh" single>
     <section class="panel terminal-panel">
-      <div class="panel-header">
-        <h2 class="panel-title">终端会话</h2>
-        <div class="toolbar">
+      <div class="panel-header terminal-topbar">
+        <div class="terminal-meta-strip">
           <StatusBadge :status="statusKind" :label="statusLabel" />
-          <button v-if="!isConnected && !isBusy" class="btn btn-primary" type="button" :disabled="!canConnect" @click="connectTerminal">
-            <PlugZap :size="16" />
+          <span class="terminal-meta-chip mono" title="执行用户">{{ effectiveUserLabel }}</span>
+          <span class="terminal-meta-chip mono" title="Shell">{{ shellLabel }}</span>
+          <button
+            class="terminal-meta-chip terminal-meta-copy mono"
+            type="button"
+            :title="`点击复制工作目录：${activeWorkdirLabel}`"
+            @click="copyValue('cwd', activeWorkdirLabel)"
+          >
+            <span class="text-ellipsis">{{ activeWorkdirLabel }}</span>
+            <Copy :size="12" aria-hidden="true" />
+            <span v-if="copiedField === 'cwd'">已复制</span>
+          </button>
+          <span v-if="pid" class="terminal-meta-chip mono">PID {{ pid }}</span>
+        </div>
+        <div class="toolbar">
+          <input
+            v-model="workdir"
+            class="input terminal-workdir-input mono"
+            placeholder="指定工作目录（可选）"
+            :disabled="isConnected || isBusy"
+            aria-label="工作目录"
+          />
+          <button v-if="!isConnected && !isBusy" class="btn btn-primary btn-small" type="button" :disabled="!canConnect" @click="connectTerminal">
+            <PlugZap :size="15" aria-hidden="true" />
             连接终端
           </button>
-          <button v-else class="btn" type="button" :disabled="connectionState === 'disconnecting'" @click="disconnectTerminal">
-            <Plug :size="16" />
+          <button v-else class="btn btn-small" type="button" :disabled="connectionState === 'disconnecting'" @click="disconnectTerminal">
+            <Plug :size="15" aria-hidden="true" />
             断开
           </button>
-          <button class="btn" type="button" @click="clearTerminal"><Trash2 :size="16" />清屏</button>
+          <button class="btn btn-small" type="button" @click="clearTerminal"><Trash2 :size="15" aria-hidden="true" />清屏</button>
         </div>
       </div>
-      <div class="panel-body terminal-layout">
-        <div class="terminal-options terminal-options-desktop system-terminal-options">
-          <div class="field">
-            <label>工作目录</label>
-            <input v-model="workdir" class="input" placeholder="默认服务工作目录" :disabled="isConnected || isBusy" />
-          </div>
-          <StatusBadge :status="canConnect ? 'available' : 'warning'" :label="canConnect ? '可连接' : connectBlockedReason" />
-        </div>
-        <div ref="terminalHost" class="terminal-xterm-host" @click="focusTerminal"></div>
-        <details class="terminal-connection-options terminal-options-mobile">
-          <summary>
-            <span>连接选项</span>
-            <span class="muted">{{ connectionOptionsSummary }}</span>
-          </summary>
-          <div class="terminal-options system-terminal-options">
-            <div class="field">
-              <label>工作目录</label>
-              <input v-model="workdir" class="input" placeholder="默认服务工作目录" :disabled="isConnected || isBusy" />
-            </div>
-            <StatusBadge :status="canConnect ? 'available' : 'warning'" :label="canConnect ? '可连接' : connectBlockedReason" />
-          </div>
-        </details>
+      <div class="terminal-hint-bar">
+        <span>{{ permissionWarning }}</span>
+        <span v-if="connectBlockedReason && !isConnected" class="terminal-blocked-note">{{ connectBlockedReason }}</span>
+      </div>
+      <div class="panel-body terminal-layout terminal-layout-expanded">
+        <div ref="terminalHost" class="terminal-xterm-host terminal-xterm-tall" @click="focusTerminal"></div>
       </div>
     </section>
     </TargetCapabilityGate>

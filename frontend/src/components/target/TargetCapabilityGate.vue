@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { AlertTriangle, RefreshCw, ServerCog } from 'lucide-vue-next'
 import StateBlock from '@/components/shared/StateBlock.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
@@ -92,7 +92,6 @@ async function probe() {
 }
 
 watch(() => [store.scopeQuery, props.capability], refresh, { immediate: true })
-onMounted(refresh)
 </script>
 
 <template>

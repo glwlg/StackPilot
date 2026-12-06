@@ -243,34 +243,37 @@ watch(() => target.scopeQuery, () => load(''))
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
     <div v-if="status" class="alert">{{ status }}</div>
     <TargetCapabilityGate capability="files" single>
-    <div v-if="listing" class="alert">
-      <strong>服务器根目录</strong>
-      <span class="mono text-ellipsis">{{ serverRoot }}</span>
-      <span>当前路径：{{ currentDisplayPath }}</span>
-    </div>
-
     <section class="panel">
       <div class="panel-header">
-        <h2 class="panel-title">目录操作</h2>
-        <div class="crumbs">
-          <span class="crumb">/</span>
-          <span v-for="part in pathParts" :key="part" class="crumb">{{ part }}</span>
+        <div class="crumbs file-crumbs">
+          <button class="crumb crumb-btn" type="button" @click="load('')">/</button>
+          <button
+            v-for="(part, idx) in pathParts"
+            :key="`${part}:${idx}`"
+            class="crumb crumb-btn"
+            type="button"
+            @click="load(pathParts.slice(0, idx + 1).join('/'))"
+          >
+            {{ part }}
+          </button>
         </div>
+        <span class="muted mono">根目录 {{ serverRoot }}</span>
       </div>
-      <div class="panel-body">
-        <div class="tool-groups">
-          <div class="toolbar-group">
-            <input v-model="newDirName" class="input max-w-220" placeholder="目录名称" />
-            <button class="btn" @click="createDirectory"><FolderPlus :size="17" />新建目录</button>
-            <input ref="uploadInput" type="file" class="hidden-input" @change="uploadSelected" />
-            <button class="btn" @click="uploadInput?.click()"><Upload :size="17" />上传文件</button>
+      <div class="panel-body file-toolbar-row">
+        <div class="toolbar">
+          <input v-model="newDirName" class="input max-w-220" placeholder="新建目录名称" />
+          <button class="btn btn-small" type="button" @click="createDirectory"><FolderPlus :size="15" aria-hidden="true" />新建</button>
+          <input ref="uploadInput" type="file" class="hidden-input" @change="uploadSelected" />
+          <button class="btn btn-small" type="button" @click="uploadInput?.click()"><Upload :size="15" aria-hidden="true" />上传</button>
+        </div>
+        <div class="toolbar">
+          <div class="search-input-wrap max-w-240">
+            <Search :size="14" class="search-input-icon" aria-hidden="true" />
+            <input v-model="searchQuery" class="input search-input-field" placeholder="搜索文件名…" @keyup.enter="runSearch" />
           </div>
-          <div class="toolbar-group">
-            <input v-model="searchQuery" class="input max-w-240" placeholder="搜索名称" @keyup.enter="runSearch" />
-            <button class="btn" @click="runSearch"><Search :size="17" />搜索</button>
-            <button class="btn" @click="scanLargeFiles"><Search :size="17" />大文件</button>
-            <button class="btn" @click="addFavorite"><Star :size="17" />收藏目录</button>
-          </div>
+          <button class="btn btn-small" type="button" @click="runSearch">搜索</button>
+          <button class="btn btn-small" type="button" @click="scanLargeFiles">大文件</button>
+          <button class="btn btn-small" type="button" @click="addFavorite"><Star :size="14" aria-hidden="true" />收藏</button>
         </div>
       </div>
     </section>
@@ -302,26 +305,25 @@ watch(() => target.scopeQuery, () => load(''))
           <span class="muted">{{ listing?.entries?.length || 0 }} 项</span>
         </div>
         <StateBlock v-if="loading && !listing" title="正在读取目录" description="正在扫描当前服务器目录。" />
-        <div v-if="listing?.entries?.length" class="table-shell">
+        <div v-if="listing?.entries?.length" class="table-shell file-table-shell">
           <table class="table table-compact">
-            <thead><tr><th>名称</th><th>类型</th><th>大小</th><th>更新时间</th><th>操作</th></tr></thead>
+            <thead><tr><th>名称</th><th>大小</th><th>更新时间</th><th>操作</th></tr></thead>
             <tbody>
-              <tr v-for="entry in listing?.entries || []" :key="entry.path">
+              <tr v-for="entry in listing?.entries || []" :key="entry.path" :class="{ 'is-selected-row': selectedEntry?.path === entry.path }">
                 <td @click="openEntry(entry)" class="cursor-pointer">
-                  <span class="toolbar">
-                    <Folder v-if="entry.type === 'directory'" :size="16" />
-                    <File v-else :size="16" />
+                  <span class="file-name-cell">
+                    <Folder v-if="entry.type === 'directory'" :size="15" class="file-dir-icon" aria-hidden="true" />
+                    <File v-else :size="15" class="muted" aria-hidden="true" />
                     <span class="text-ellipsis">{{ entry.name }}</span>
                   </span>
                 </td>
-                <td>{{ entry.type === 'directory' ? '目录' : '文件' }}</td>
-                <td>{{ entry.type === 'directory' ? '--' : formatBytes(entry.size) }}</td>
-                <td>{{ formatDate(entry.updated_at) }}</td>
+                <td class="mono muted">{{ entry.type === 'directory' ? '目录' : formatBytes(entry.size) }}</td>
+                <td class="mono muted nowrap">{{ formatDate(entry.updated_at) }}</td>
                 <td>
-                  <div class="toolbar">
-                    <button class="btn" @click="openEntry(entry)">{{ entry.type === 'directory' ? '打开' : '查看' }}</button>
-                    <button class="btn" @click="selectEntry(entry)">详情</button>
-                    <button v-if="entry.type === 'file'" class="btn" @click="downloadEntry(entry)"><Download :size="16" />下载</button>
+                  <div class="toolbar nowrap">
+                    <button class="btn btn-small" type="button" @click="openEntry(entry)">{{ entry.type === 'directory' ? '打开' : '查看' }}</button>
+                    <button class="btn btn-small" type="button" @click="selectEntry(entry)">详情</button>
+                    <button v-if="entry.type === 'file'" class="btn btn-small" type="button" title="下载" @click="downloadEntry(entry)"><Download :size="14" aria-hidden="true" /></button>
                   </div>
                 </td>
               </tr>

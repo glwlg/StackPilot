@@ -1,0 +1,23 @@
+<div class="cbi-section">
+	<div class="cbi-section-node">
+		<div id="cbi-<%=self.config%>-settings">
+			<% for _, tab in ipairs(self.tab_names) do local data = self.tabs[tab] %>
+				<div class="cbi-tabcontainer"<%=
+					attr("id", "container.%s.1.%s" %{ self.config, tab }) ..
+					attr("data-tab", tab) ..
+					attr("data-tab-title", data.title) ..
+					attr("data-tab-active", tostring(tab == self.selected_tab))
+				%>>
+					<% self:render_tab(tab, 1, scope or {}) %>
+				</div>
+			<% end %>
+		</div>
+		<% if self.error and self.error[1] then %>
+			<div class="cbi-section-error">
+				<ul><% for _, e in ipairs(self.error[1]) do %>
+					<li><%=pcdata(e == "invalid" and translate("One or more fields contain invalid values!") or e)%></li>
+				<% end %></ul>
+			</div>
+		<% end %>
+	</div>
+</div>

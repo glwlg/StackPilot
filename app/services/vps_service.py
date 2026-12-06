@@ -4,10 +4,8 @@ import base64
 import asyncio
 import copy
 import hashlib
-import hmac
 import io
 import json
-import os
 import re
 import shlex
 import subprocess
@@ -24,15 +22,27 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.models import OpsTask, Server
-from app.services.credential_service import save_server_private_key, serialize_credential_status
+from app.models import OpsTask, Server, utcnow
+from app.services.credential_service import get_server_credential, save_server_private_key, serialize_credential_status
+from app.services.ssh_client import (
+    PinnedHostKeyPolicy,
+    compare_host_key,
+    exec_command_output,
+    host_key_fingerprint as _host_key_fingerprint,
+    load_private_key,
+    verify_connected_host_key,
+)
+from app.services.remote_scripts.sing_box_plus import (
+    KING_SHELL, ScriptCompatibilityError, add_king_protocol, add_short_node_labels, add_snake_site,
+)
 from app.services.runner_service import is_local_server
 
 
 SENSITIVE_KEY_PARTS = ("token", "password", "private_key", "secret", "credential")
-BOOTSTRAP_STEP_LABELS = ["生成密钥", "密码连接", "写入公钥", "免密复验", "保存记录", "安装脚本", "安装验证"]
+BOOTSTRAP_STEP_LABELS = ["生成密钥", "密码连接", "写入公钥", "免密复验", "保存记录", "确认主机指纹", "安装脚本", "安装验证"]
 PROTOCOL_ENV_FLAGS = {
     "vless": "ENABLE_VLESS_REALITY",
+    "vlessking": "ENABLE_VLESS_KING",
     "hysteria2": "ENABLE_HYSTERIA2",
     "shadowsocks2022": "ENABLE_SS2022",
     "shadowsocks": "ENABLE_SS",
@@ -43,6 +53,7 @@ PROTOCOL_ENV_FLAGS = {
 }
 NODE_URI_PATTERN = re.compile(r"(?i)\b(?:vless|trojan|hysteria2|hy2|vmess|ss|ssr|tuic|anytls)://[^\s\"'<>]+")
 ALL_PROTOCOL_FLAGS = [
+    "ENABLE_VLESS_KING",
     "ENABLE_VLESS_REALITY",
     "ENABLE_VLESS_GRPCR",
     "ENABLE_TROJAN_REALITY",
@@ -54,12 +65,13 @@ ALL_PROTOCOL_FLAGS = [
     "ENABLE_TUIC",
     "ENABLE_ANYTLS",
 ]
-SAFE_OPERATION_TYPES = {"health", "verify-subscription", "backup", "upload-script-lint", "tunnel-check"}
+SAFE_OPERATION_TYPES = {"health", "verify-subscription", "backup", "upload-script-lint"}
 HIGH_RISK_OPERATION_TYPES = {
     "install",
     "reconfigure",
     "rotate-ports",
     "update-sni",
+    "update-sing-box",
     "rotate-token",
     "restart-services",
 }
@@ -80,7 +92,7 @@ VPS_OPERATION_DEFINITIONS: dict[str, dict[str, Any]] = {
     "backup": {
         "title": "备份配置",
         "risk_level": "medium",
-        "description": "在 VPS 上打包 Sing-Box、Nginx、Rathole 和 Cloudflared 相关配置。",
+        "description": "在 VPS 上打包现有服务和入口配置。",
         "steps": ["连接 VPS", "收集配置文件", "生成备份包", "返回备份路径"],
     },
     "upload-script-lint": {
@@ -89,11 +101,17 @@ VPS_OPERATION_DEFINITIONS: dict[str, dict[str, Any]] = {
         "description": "检查本地 Sing-Box-Plus 运维脚本是否可用，不上传、不改远端文件。",
         "steps": ["定位脚本", "检查命令入口", "检查清单结构"],
     },
-    "tunnel-check": {
-        "title": "检查隧道",
-        "risk_level": "low",
-        "description": "检查 Rathole 和 Cloudflared 的配置与运行状态。",
-        "steps": ["连接 VPS", "读取 Rathole 配置", "读取 Cloudflared 状态", "汇总入口"],
+    "update-website": {
+        "title": "更新静态网站",
+        "risk_level": "medium",
+        "description": "更新内置静态网站，提供动态场景和贪吃蛇游戏。",
+        "steps": ["检查网站", "备份首页", "更新游戏", "检查文件"],
+    },
+    "shorten-node-names": {
+        "title": "更新节点名称",
+        "risk_level": "medium",
+        "description": "将订阅中的节点名称改为缩写。",
+        "steps": ["检查订阅", "备份订阅", "更新名称"],
     },
     "install": {
         "title": "安装 Sing-Box-Plus",
@@ -116,8 +134,14 @@ VPS_OPERATION_DEFINITIONS: dict[str, dict[str, Any]] = {
     "update-sni": {
         "title": "更新 SNI",
         "risk_level": "high",
-        "description": "替换 Reality/TLS 伪装目标并验证节点可用性。",
-        "steps": ["检查 SNI", "备份配置", "更新配置", "重载服务", "验证节点"],
+        "description": "更新 Reality SNI、重载服务并验证配置与订阅。",
+        "steps": ["检查 SNI", "备份配置", "更新配置", "重载服务", "验证配置和订阅"],
+    },
+    "update-sing-box": {
+        "title": "更新 Sing-Box",
+        "risk_level": "high",
+        "description": "更新到最新稳定版，检查现有配置、备份程序并验证服务状态。",
+        "steps": ["检查当前版本", "下载并校验", "验证现有配置", "备份程序和配置", "更新并重启", "验证运行状态"],
     },
     "rotate-token": {
         "title": "轮换订阅 Token",
@@ -128,7 +152,7 @@ VPS_OPERATION_DEFINITIONS: dict[str, dict[str, Any]] = {
     "restart-services": {
         "title": "重启服务",
         "risk_level": "high",
-        "description": "重启 Sing-Box、Nginx、Rathole 或 Cloudflared。",
+        "description": "重启 Sing-Box 或 Nginx。",
         "steps": ["确认目标服务", "记录当前状态", "重启服务", "检查状态", "验证入口"],
     },
 }
@@ -247,6 +271,8 @@ async def bootstrap_vps_server(session: AsyncSession, payload: dict[str, Any]) -
     await session.flush()
     await session.refresh(server)
     credential_status: dict[str, object] | None = None
+    previous_credential = await get_server_credential(session, server.id, required=False)
+    previous_fingerprint = (previous_credential.host_key_fingerprint or "") if previous_credential else ""
     if private_key:
         credential = await save_server_private_key(
             session,
@@ -259,35 +285,38 @@ async def bootstrap_vps_server(session: AsyncSession, payload: dict[str, Any]) -
         credential_status = serialize_credential_status(credential)
 
     steps = [*remote_result["steps"], _operation_step("保存记录", "done", "VPS 记录已创建" if created else "VPS 记录已更新")]
-    confirmations: list[dict[str, Any]] = []
-    install_result: dict[str, Any] | None = None
-    status_value = "success"
+    host_key_probe = {
+        "fingerprint": host_key_fingerprint,
+        "previous_fingerprint": previous_fingerprint,
+        "changed": bool(previous_fingerprint and previous_fingerprint != host_key_fingerprint),
+    }
+    status_value = "waiting_confirmation" if host_key_fingerprint and credential_status else "failed"
     risk_level = "high" if normalized["run_install"] else "medium"
-
-    if normalized["run_install"] and not normalized["confirm_install"]:
-        status_value = "waiting_confirmation"
-        steps.append(_operation_step("安装脚本", "pending", "勾选确认后再安装 Sing-Box-Plus"))
-        confirmations.append(
-            {
-                "title": "安装 Sing-Box-Plus",
-                "message": f"目标服务器：{server.name}；确认后会写入远端服务配置并启动服务。",
-                "status": "waiting_confirmation",
-                "action": {"operation_type": "bootstrap_install", "server_id": server.id},
-            }
+    steps.append(
+        _operation_step(
+            "确认主机指纹",
+            "waiting_confirmation" if status_value == "waiting_confirmation" else "failed",
+            "请核对服务器主机指纹" if status_value == "waiting_confirmation" else "未获取到服务器主机指纹",
         )
-    elif normalized["run_install"] and normalized["confirm_install"]:
-        install_result = await asyncio.to_thread(run_sing_box_plus_install, server_runtime_snapshot(server), normalized["config"])
-        steps.extend(install_result["steps"])
-        status_value = install_result["status"]
-        install_probe = install_result.get("probe_result")
-        if isinstance(install_probe, dict):
-            apply_probe_result(server, install_probe)
-            scrub_server_secrets(server)
-            session.add(server)
-            await session.flush()
-            await session.refresh(server)
+    )
+    if normalized["run_install"]:
+        steps.extend(
+            [
+                _operation_step("安装脚本", "pending", "确认主机指纹后继续安装"),
+                _operation_step("安装验证", "pending", "安装完成后验证"),
+            ]
+        )
+    confirmations = [
+        {
+            "title": "确认 SSH 主机指纹",
+            "message": f"请核对 {server.name} 的服务器主机指纹。",
+            "status": "waiting_confirmation",
+            "action": {"operation_type": "bootstrap_confirm_host_key", "server_id": server.id},
+        }
+    ] if status_value == "waiting_confirmation" else []
 
-    plan = [_operation_step(label, "pending") for label in BOOTSTRAP_STEP_LABELS]
+    plan_labels = BOOTSTRAP_STEP_LABELS if normalized["run_install"] else BOOTSTRAP_STEP_LABELS[:-2]
+    plan = [_operation_step(label, "pending") for label in plan_labels]
     task = OpsTask(
         server_id=server.id,
         source="vps",
@@ -307,9 +336,12 @@ async def bootstrap_vps_server(session: AsyncSession, payload: dict[str, Any]) -
                 "ssh_user": normalized["ssh_user"],
                 "key_fingerprint": remote_result["key"]["fingerprint"],
                 "credential_status": credential_status,
+                "host_key_probe": host_key_probe,
+                "ssh_key_fingerprint": credential_status.get("fingerprint") if credential_status else None,
                 "run_install": normalized["run_install"],
                 "confirm_install": normalized["confirm_install"],
-                "install": install_result,
+                "install_config": normalized["config"],
+                "install": None,
                 "next_step": _bootstrap_next_step(status_value, normalized["run_install"], normalized["confirm_install"]),
             },
             secrets,
@@ -328,7 +360,8 @@ async def bootstrap_vps_server(session: AsyncSession, payload: dict[str, Any]) -
         "steps": steps,
         "key": remote_result["key"],
         "credential_status": credential_status,
-        "install": install_result,
+        "host_key_probe": host_key_probe,
+        "install": None,
     }
     return scrub_known_secrets(response, secrets)
 
@@ -337,7 +370,12 @@ async def find_bootstrap_server(session: AsyncSession, *, host: str, port: int, 
     return (
         await session.execute(
             select(Server)
-            .where(Server.host == host, Server.port == port, Server.ssh_user == ssh_user)
+            .where(
+                Server.host == host,
+                Server.port == port,
+                Server.ssh_user == ssh_user,
+                Server.auth_type == "ssh-key",
+            )
             .order_by(Server.id)
             .limit(1)
         )
@@ -376,6 +414,11 @@ def normalize_bootstrap_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if not password:
         raise VpsBootstrapError("一次性密码不能为空", status_code=400)
     config = clean_bootstrap_install_config(payload.get("config") if isinstance(payload.get("config"), dict) else {})
+    if payload.get("run_install"):
+        try:
+            validate_king_config(config)
+        except ValueError as exc:
+            raise VpsBootstrapError(str(exc), status_code=400) from exc
     tags = _clean_bootstrap_tags(payload.get("tags") if isinstance(payload.get("tags"), list) else [])
     return {
         "name": name,
@@ -533,10 +576,7 @@ else
   printf 'authorized_keys=added\\n'
 fi
 """
-    _, stdout, stderr = client.exec_command(script, timeout=20)
-    exit_status = stdout.channel.recv_exit_status()
-    out = stdout.read().decode("utf-8", "replace")
-    err = stderr.read().decode("utf-8", "replace")
+    exit_status, out, err = exec_command_output(client, script, timeout=20)
     if exit_status != 0:
         raise VpsBootstrapError(
             "写入 authorized_keys 失败",
@@ -556,37 +596,28 @@ def _client_host_key(client: paramiko.SSHClient) -> paramiko.PKey | None:
     return transport.get_remote_server_key() if transport else None
 
 
-def _host_key_fingerprint(key: paramiko.PKey | None) -> str:
-    if key is None:
-        return ""
-    digest = hashlib.sha256(key.asbytes()).digest()
-    return "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
-
-
 def _probe_bootstrap_private_key(payload: dict[str, Any], private_key: str, host_key: paramiko.PKey | None) -> dict[str, Any]:
     started = time.perf_counter()
     client = paramiko.SSHClient()
     if host_key is not None:
-        client.get_host_keys().add(payload["host"], host_key.get_name(), host_key)
+        host = payload["host"] if int(payload["port"]) == 22 else f'[{payload["host"]}]:{payload["port"]}'
+        client.get_host_keys().add(host, host_key.get_name(), host_key)
     client.set_missing_host_key_policy(paramiko.RejectPolicy())
     try:
         client.connect(
             hostname=payload["host"],
             port=payload["port"],
             username=payload["ssh_user"],
-            pkey=paramiko.RSAKey.from_private_key(io.StringIO(private_key)),
+            pkey=load_private_key(private_key),
             timeout=12,
             banner_timeout=12,
             auth_timeout=12,
             look_for_keys=False,
             allow_agent=False,
         )
-        _, stdout, stderr = client.exec_command("printf 'ok\\n'", timeout=10)
-        exit_status = stdout.channel.recv_exit_status()
-        out = stdout.read().decode("utf-8", "replace")
-        err = stderr.read().decode("utf-8", "replace")
-    except (paramiko.AuthenticationException, paramiko.SSHException, OSError) as exc:
-        return {"status": "unavailable", "latency_ms": None, "summary": _bootstrap_exception_message(exc), "checked_at": datetime.utcnow(), "detected": {}}
+        exit_status, out, err = exec_command_output(client, "printf 'ok\\n'", timeout=10)
+    except (paramiko.AuthenticationException, paramiko.SSHException, OSError, TimeoutError, ValueError) as exc:
+        return {"status": "unavailable", "latency_ms": None, "summary": _bootstrap_exception_message(exc), "checked_at": utcnow(), "detected": {}}
     finally:
         client.close()
     latency = max(1, round((time.perf_counter() - started) * 1000))
@@ -595,18 +626,18 @@ def _probe_bootstrap_private_key(payload: dict[str, Any], private_key: str, host
             "status": "unavailable",
             "latency_ms": latency,
             "summary": redact_text(err or out or f"远端命令退出 {exit_status}"),
-            "checked_at": datetime.utcnow(),
+            "checked_at": utcnow(),
             "detected": {},
         }
-    return {"status": "available", "latency_ms": latency, "summary": f"免密 SSH 检查完成，耗时 {latency} ms", "checked_at": datetime.utcnow(), "detected": {}}
+    return {"status": "available", "latency_ms": latency, "summary": f"免密 SSH 检查完成，耗时 {latency} ms", "checked_at": utcnow(), "detected": {}}
 
 
 def run_sing_box_plus_install(server: Any, config: dict[str, Any]) -> dict[str, Any]:
-    env = build_sing_box_plus_install_env(config, getattr(server, "name", "VPS"))
     try:
+        env = build_sing_box_plus_install_env(config, getattr(server, "name", "VPS"))
         source = resolve_sing_box_plus_script_path().read_text(encoding="utf-8")
         script = build_sing_box_plus_noninteractive_script(source, env)
-    except (FileNotFoundError, VpsBootstrapError) as exc:
+    except (OSError, VpsBootstrapError, ValueError) as exc:
         return {
             "status": "failed",
             "steps": [
@@ -731,12 +762,15 @@ bash "$script_path"
 
 
 def build_sing_box_plus_install_env(config: dict[str, Any], name: str) -> dict[str, str]:
+    validate_king_config(config)
     protocols = _selected_protocols(config.get("protocols"))
     selected_flags = {PROTOCOL_ENV_FLAGS[item] for item in protocols if item in PROTOCOL_ENV_FLAGS}
     if not selected_flags:
         selected_flags = {"ENABLE_VLESS_REALITY"}
     web_entry = str(config.get("web_entry") or "built-in")
     web_domain = "" if web_entry == "disabled" else str(config.get("subscription_domain") or "").strip()
+    if "vlessking" in protocols:
+        web_domain = normalize_reality_sni(web_domain)
     env = {flag: "false" for flag in ALL_PROTOCOL_FLAGS}
     for flag in selected_flags:
         env[flag] = "true"
@@ -751,8 +785,37 @@ def build_sing_box_plus_install_env(config: dict[str, Any], name: str) -> dict[s
     return env
 
 
+def validate_king_config(config: dict[str, Any]) -> None:
+    if "vlessking" not in _selected_protocols(config.get("protocols")):
+        return
+    if str(config.get("web_entry") or "built-in") == "disabled":
+        raise ValueError("VR 443 需要启用 Web 入口并填写订阅域名")
+    try:
+        normalize_reality_sni(config.get("subscription_domain"))
+    except ValueError as exc:
+        raise ValueError("VR 443 需要有效的订阅域名，不能包含协议、端口或路径") from exc
+    if str(config.get("subscription_scheme") or "").strip().lower() == "http":
+        raise ValueError("VR 443 需要使用 HTTPS 订阅")
+
+
+def _adapt_sing_box_plus_script(source: str, *, required: bool = False, site: bool = False) -> tuple[str, bool]:
+    # Minimal test scripts and other non-installation scripts do not contain the upstream generator.
+    if "write_config(){" not in source and not required:
+        return source, False
+    try:
+        adapted = add_short_node_labels(add_king_protocol(source))
+        if site:
+            adapted = add_snake_site(adapted)
+        return adapted, True
+    except ScriptCompatibilityError as exc:
+        raise VpsBootstrapError(str(exc)) from exc
+
+
 def build_sing_box_plus_noninteractive_script(source: str, env: dict[str, str]) -> str:
     normalized = source.replace("\r\n", "\n").replace("\r", "\n")
+    normalized, adapted = _adapt_sing_box_plus_script(
+        normalized, required=env.get("ENABLE_VLESS_KING") == "true", site=True,
+    )
     protocol_lines = [f"export {flag}=false" for flag in ALL_PROTOCOL_FLAGS]
     protocol_lines.extend(f"export {flag}=true" for flag in ALL_PROTOCOL_FLAGS if env.get(flag) == "true")
     other_lines = [
@@ -764,11 +827,14 @@ def build_sing_box_plus_noninteractive_script(source: str, env: dict[str, str]) 
     entry = "\n".join(
         [
             "# ===== StackPilot 非交互入口 =====",
+            "load_env || true",
             *protocol_lines,
             *other_lines,
+            *([KING_SHELL, "stackpilot_king_preflight"] if adapted else []),
             "ensure_any_protocol_enabled",
             "save_env || true",
-            "deploy_native",
+            *(['if flag_enabled "$ENABLE_VLESS_KING"; then stackpilot_king_deploy; else deploy_native; fi']
+              if adapted else ["deploy_native"]),
         ]
     )
     rewritten = re.sub(r"\n# ===== 入口 =====\s*\nmenu\s*$", "\n" + entry + "\n", normalized)
@@ -779,9 +845,15 @@ def build_sing_box_plus_noninteractive_script(source: str, env: dict[str, str]) 
 
 def build_sing_box_plus_rotate_ports_script(source: str) -> str:
     normalized = source.replace("\r\n", "\n").replace("\r", "\n")
+    normalized, adapted = _adapt_sing_box_plus_script(normalized)
     entry = "\n".join(
         [
             "# ===== StackPilot 非交互入口 =====",
+            *([] if adapted else [
+                'if grep -q "^ENABLE_VLESS_KING=true$" "${SB_DIR:-/opt/sing-box}/env.conf" 2>/dev/null; then',
+                '  echo "当前脚本不支持 VR 443，已停止轮换端口" >&2; exit 1',
+                "fi",
+            ]),
             "if ensure_installed_or_hint; then",
             "  rotate_ports",
             "else",
@@ -795,6 +867,295 @@ def build_sing_box_plus_rotate_ports_script(source: str) -> str:
     if "rotate_ports" not in normalized:
         raise VpsBootstrapError("Sing-Box-Plus 脚本缺少 rotate_ports")
     return rewritten
+
+
+def build_sing_box_plus_update_website_script(source: str) -> str:
+    normalized = source.replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        normalized = add_snake_site(normalized)
+    except ScriptCompatibilityError as exc:
+        raise VpsBootstrapError(str(exc)) from exc
+    entry = r'''
+# ===== StackPilot 网站更新入口 =====
+load_env || true
+[[ -n "${WEB_DOMAIN:-}" && -f "$WEB_ROOT/index.html" ]] || {
+  echo "未找到已配置的静态网站" >&2; exit 1;
+}
+grep -Eq '<title>(Nova Grid|Framehouse)' "$WEB_ROOT/index.html" || {
+  echo "未识别的静态网站首页，已停止更新" >&2; exit 1;
+}
+mkdir -p "$BACKUP_DIR"
+backup_dir="$(mktemp -d "$BACKUP_DIR/website.XXXXXXXX")"
+cp -a "$WEB_ROOT/index.html" "$backup_dir/index.html"
+for asset in snake.css snake.js framehouse.css scenes.js; do
+  [[ ! -f "$WEB_ROOT/assets/$asset" ]] || cp -a "$WEB_ROOT/assets/$asset" "$backup_dir/$asset"
+done
+stackpilot_install_site
+grep -q 'id="snake-canvas"' "$WEB_ROOT/index.html"
+[[ -s "$WEB_ROOT/assets/snake.css" && -s "$WEB_ROOT/assets/snake.js" && -s "$WEB_ROOT/assets/scenes.js" ]]
+printf 'website_backup=%s\n' "$backup_dir"
+'''
+    rewritten, count = re.subn(r"\n# ===== 入口 =====\s*\nmenu\s*$", lambda _: "\n" + entry, normalized)
+    if count != 1:
+        raise VpsBootstrapError("Sing-Box-Plus 脚本入口未匹配，已停止更新网站")
+    return rewritten
+
+
+def run_sing_box_plus_update_website(server: Any) -> dict[str, Any]:
+    try:
+        source = resolve_sing_box_plus_script_path().read_text(encoding="utf-8")
+        script = build_sing_box_plus_update_website_script(source)
+    except (OSError, VpsBootstrapError) as exc:
+        return {"status": "failed", "steps": [_operation_step("检查网站", "failed", str(exc))], "error_tail": str(exc)}
+    encoded = base64.b64encode(script.encode()).decode("ascii")
+    remote_script = f"""
+set -eu
+work_dir="$(mktemp -d /tmp/stackpilot-website.XXXXXX)"
+trap 'rm -rf "$work_dir"' EXIT
+printf '%s' {shlex.quote(encoded)} | base64 -d > "$work_dir/update-website.sh"
+bash "$work_dir/update-website.sh"
+"""
+    output = _run_remote_shell(server, remote_script, timeout=120)
+    if output["returncode"] != 0:
+        error = _tail_text(output["stderr"] or output["stdout"] or "更新网站失败")
+        return {"status": "failed", "steps": [_operation_step("更新网站", "failed", error)], "error_tail": error}
+    backup_path = _parse_detection_output(output["stdout"]).get("website_backup", "")
+    return {
+        "status": "success",
+        "steps": [
+            _operation_step("检查网站", "done", "已找到内置静态网站"),
+            _operation_step("备份首页", "done", backup_path),
+            _operation_step("更新游戏", "done", "动态场景和贪吃蛇游戏已添加"),
+            _operation_step("检查文件", "done", "首页和游戏文件已就绪"),
+        ],
+        "backup_path": backup_path,
+    }
+
+
+def run_sing_box_plus_shorten_node_names(server: Any) -> dict[str, Any]:
+    try:
+        source = (Path(__file__).parent / "remote_scripts" / "rename_subscription_nodes.py").read_text(encoding="utf-8")
+    except OSError as exc:
+        error = _tail_text(str(exc))
+        return {"status": "failed", "steps": [_operation_step("检查订阅", "failed", error)], "error_tail": error}
+    remote_script = f"""set -eu
+if [ "$(id -u)" -eq 0 ]; then
+  stackpilot_python=python3
+elif sudo -n true 2>/dev/null; then
+  stackpilot_python="sudo -n python3"
+else
+  echo "更新订阅需要 root 或免密 sudo 权限" >&2
+  exit 1
+fi
+$stackpilot_python - <<'STACKPILOT_NODE_NAMES'
+{source}
+STACKPILOT_NODE_NAMES
+"""
+    output = _run_remote_shell(server, remote_script, timeout=60)
+    if output["returncode"] != 0:
+        error = _tail_text(output["stderr"] or output["stdout"] or "更新节点名称失败")
+        return {"status": "failed", "steps": [_operation_step("更新名称", "failed", error)], "error_tail": error}
+    result = _parse_detection_output(output["stdout"])
+    changed = _int_or_none(result.get("changed"))
+    count = _int_or_none(result.get("node_count"))
+    backup = result.get("backup_path", "")
+    if changed is None or count is None or count < 1 or changed < 0 or changed > count or (changed and not backup):
+        error = "远端未返回完整的节点更新结果，请检查订阅"
+        return {"status": "failed", "steps": [_operation_step("更新名称", "failed", error)], "error_tail": error}
+    return {
+        "status": "success",
+        "steps": [
+            _operation_step("检查订阅", "done", f"共 {count} 个节点"),
+            _operation_step("备份订阅", "done", backup if changed else "无需更新已识别的名称"),
+            _operation_step("更新名称", "done", f"已更新 {changed} 个节点名称"),
+        ],
+        "backup_path": backup,
+        "changed": changed,
+        "node_count": count,
+    }
+
+
+def normalize_reality_sni(value: Any) -> str:
+    sni = str(value or "").strip().lower().rstrip(".")
+    labels = sni.split(".")
+    if len(sni) > 253 or len(labels) < 2 or any(
+        not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels
+    ):
+        raise ValueError("SNI 必须是有效域名，不能包含协议、端口或路径")
+    return sni
+
+
+def build_sing_box_plus_update_sni_script(source: str, sni: str) -> str:
+    sni = normalize_reality_sni(sni)
+    normalized = source.replace("\r\n", "\n").replace("\r", "\n")
+    normalized, adapted = _adapt_sing_box_plus_script(normalized)
+    # Edit only Reality fields so custom inbounds, ports and credentials survive.
+    entry = r'''
+# ===== StackPilot SNI 更新入口 =====
+load_env
+ensure_installed_or_hint || exit 1
+load_creds || exit 1
+load_ports || exit 1
+printf 'stackpilot_stage=update-config\n'
+jq -e 'any(.inbounds[]?; .tls.reality.enabled == true and .tag != "vless-reality-king")' "$CONF_JSON" >/dev/null || {
+  echo '当前服务器没有启用 Reality 可修改 SNI 的入站；VR 443 使用订阅域名' >&2
+  exit 1
+}
+tmp="$(mktemp "${CONF_JSON}.sni.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+jq --arg sni __SNI__ '
+  .inbounds |= map(
+    if .tls.reality.enabled == true and .tag != "vless-reality-king"
+    then .tls.server_name = $sni | .tls.reality.handshake.server = $sni
+    else . end
+  )
+' "$CONF_JSON" > "$tmp"
+"$BIN_PATH" check -c "$tmp"
+mv "$tmp" "$CONF_JSON"
+REALITY_SERVER=__SNI__
+save_env
+printf 'stackpilot_stage=reload\n'
+restart_singbox_safe
+printf 'stackpilot_stage=subscription\n'
+build_links 4
+write_subscription_current
+'''
+    entry = entry.replace("__SNI__", shlex.quote(sni))
+    if not adapted:
+        entry = entry.replace(
+            "load_env\n", 'load_env\nif [[ "${ENABLE_VLESS_KING:-false}" == "true" ]]; then\n'
+            '  echo "当前脚本不支持 VR 443，已停止更新 SNI" >&2; exit 1\nfi\n', 1,
+        )
+    rewritten, count = re.subn(r"\n# ===== 入口 =====\s*\nmenu\s*$", lambda _: "\n" + entry, normalized)
+    if count != 1:
+        raise VpsBootstrapError("Sing-Box-Plus 脚本入口未匹配，已停止更新 SNI")
+    return rewritten
+
+
+def run_sing_box_plus_update_sni(server: Any, sni: str) -> dict[str, Any]:
+    sni = normalize_reality_sni(sni)
+    steps = [_operation_step(label) for label in VPS_OPERATION_DEFINITIONS["update-sni"]["steps"]]
+    try:
+        source = resolve_sing_box_plus_script_path().read_text(encoding="utf-8")
+        script = build_sing_box_plus_update_sni_script(source, sni)
+    except (OSError, VpsBootstrapError) as exc:
+        steps[0] = _operation_step("检查 SNI", "failed", str(exc))
+        return {"status": "failed", "steps": steps, "error_tail": str(exc)}
+    steps[0] = _operation_step("检查 SNI", "done", sni)
+    backup = _run_remote_shell(server, _backup_script(), timeout=40)
+    if backup["returncode"] != 0:
+        error = _tail_text(backup["stderr"] or backup["stdout"] or "远端备份失败")
+        steps[1] = _operation_step("备份配置", "failed", error)
+        return {"status": "failed", "steps": steps, "error_tail": error}
+    backup_path = _parse_detection_output(backup["stdout"]).get("backup_path", "")
+    steps[1] = _operation_step("备份配置", "done", backup_path)
+    encoded = base64.b64encode(script.encode()).decode("ascii")
+    remote_script = f"""
+set -eu
+work_dir="$(mktemp -d /tmp/stackpilot-sni.XXXXXX)"
+trap 'rm -rf "$work_dir"' EXIT
+printf '%s' {shlex.quote(encoded)} | base64 -d > "$work_dir/update-sni.sh"
+bash "$work_dir/update-sni.sh"
+"""
+    output = _run_remote_shell(server, remote_script, timeout=120)
+    if output["returncode"] != 0:
+        error = _tail_text(output["stderr"] or output["stdout"] or "更新 SNI 失败")
+        stage = _parse_detection_output(output["stdout"]).get("stackpilot_stage", "update-config")
+        index = {"update-config": 2, "reload": 3, "subscription": 4}.get(stage, 2)
+        for completed in range(2, index):
+            steps[completed] = _operation_step(steps[completed]["label"], "done", "已完成")
+        steps[index] = _operation_step(steps[index]["label"], "failed", error)
+        return {"status": "failed", "steps": steps, "backup_path": backup_path, "error_tail": error}
+    probe = detect_server_state(server)
+    detected = probe.get("detected") or {}
+    verified = _probe_success(probe) and detected.get("sni") == sni and detected.get("sing_box_status") == "running"
+    steps[2] = _operation_step("更新配置", "done", sni)
+    steps[3] = _operation_step("重载服务", "done", "Sing-Box 已重载")
+    steps[4] = _operation_step("验证配置和订阅", "done" if verified else "failed", _health_summary(probe))
+    return {
+        "status": "success" if verified else "failed", "steps": steps, "backup_path": backup_path,
+        "probe_result": probe,
+    }
+
+
+def _sing_box_update_script() -> str:
+    path = Path(__file__).parent / "remote_scripts" / "update_sing_box.py"
+    source = path.read_text(encoding="utf-8")
+    return f"""set -eu
+if [ "$(id -u)" -eq 0 ]; then
+  stackpilot_update_command=python3
+else
+  stackpilot_update_command="sudo -n python3"
+fi
+$stackpilot_update_command - <<'STACKPILOT_SING_BOX_UPDATE'
+{source}
+STACKPILOT_SING_BOX_UPDATE
+"""
+
+
+def run_sing_box_update(server: Any) -> dict[str, Any]:
+    labels = VPS_OPERATION_DEFINITIONS["update-sing-box"]["steps"]
+    steps = [_operation_step(label) for label in labels]
+    try:
+        script = _sing_box_update_script()
+    except OSError as exc:
+        error = _tail_text(str(exc))
+        steps[0] = _operation_step(labels[0], "failed", error)
+        return {"status": "failed", "steps": steps, "error_tail": error}
+
+    output = _run_remote_shell(server, script, timeout=600)
+    parsed = _parse_detection_output(output["stdout"])
+    stages = {"check": 0, "download": 1, "validate": 2, "backup": 3, "install": 4, "verify": 5}
+    previous = str(parsed.get("previous_version") or "")
+    target = str(parsed.get("target_version") or "")
+    backup_path = str(parsed.get("backup_path") or "")
+    if output["returncode"] != 0:
+        index = stages.get(str(parsed.get("stackpilot_stage")), 0)
+        for completed in range(index):
+            steps[completed] = _operation_step(labels[completed], "done")
+        error = _tail_text(output["stderr"] or output["stdout"] or "更新失败")
+        steps[index] = _operation_step(labels[index], "failed", error)
+        return {"status": "failed", "steps": steps, "backup_path": backup_path, "error_tail": error}
+
+    update_status = str(parsed.get("update_status") or "")
+    if update_status not in {"already_latest", "updated"} or not previous or not target:
+        error = "远端未返回完整更新结果，请检查服务状态"
+        steps[-1] = _operation_step(labels[-1], "failed", error)
+        return {"status": "failed", "steps": steps, "backup_path": backup_path, "error_tail": error}
+
+    if update_status == "already_latest":
+        steps[0] = _operation_step(labels[0], "done", f"当前已是最新稳定版 {target}")
+        for index in range(1, len(steps)):
+            steps[index] = _operation_step(labels[index], "skipped", "当前版本无需更新")
+    else:
+        details = [
+            f"{previous} → {target}",
+            "已校验官方发行包 SHA-256",
+            "新版本已通过现有配置检查",
+            backup_path,
+            "已更新程序并重启服务",
+            f"服务运行中，版本 {target}",
+        ]
+        steps = [_operation_step(label, "done", detail) for label, detail in zip(labels, details)]
+
+    probe = detect_server_state(server)
+    detected = probe.get("detected") or {}
+    probe_ok = probe.get("status") == "available" and detected.get("sing_box_status") == "running"
+    if probe_ok:
+        probe = copy.deepcopy(probe)
+        detected = probe.setdefault("detected", {})
+        detected["sing_box_version"] = f"sing-box version {target}"
+    else:
+        steps[-1] = _operation_step(labels[-1], "warning", "远端状态复查未通过，请检查服务")
+    return {
+        "status": "success" if probe_ok else "warning",
+        "steps": steps,
+        "backup_path": backup_path,
+        "previous_version": previous,
+        "target_version": target,
+        "update_status": update_status,
+        "probe_result": probe,
+    }
 
 
 def resolve_sing_box_plus_script_path(path: str | None = None) -> Path:
@@ -872,7 +1233,7 @@ def _apply_bootstrap_server_metadata(server: Server, payload: dict[str, Any]) ->
     config["bootstrap"] = {
         "method": "password-to-ssh-key",
         "auth_type": "ssh-key",
-        "last_access_at": datetime.utcnow().isoformat(),
+        "last_access_at": utcnow().isoformat(),
     }
     if payload["config"].get("subscription_domain"):
         server.subscription_domain = str(payload["config"]["subscription_domain"])
@@ -912,10 +1273,9 @@ def _bootstrap_expected_node_host(payload: dict[str, Any]) -> str:
     explicit = str(config.get("expected_node_host") or "").strip()
     if explicit:
         return explicit
-    subscription_domain = str(config.get("subscription_domain") or "").strip()
-    web_entry = str(config.get("web_entry") or "disabled").strip()
-    if subscription_domain and web_entry != "disabled":
-        return subscription_domain
+    if _selected_protocols(config.get("protocols")) == ["vlessking"]:
+        return str(config.get("subscription_domain") or "").strip()
+    # 节点地址默认使用服务器 IP，订阅域名只作为订阅入口，避免域名被针对时节点全部失效
     return str(payload.get("host") or "").strip()
 
 
@@ -951,7 +1311,7 @@ def _bootstrap_summary(status_value: str, run_install: bool) -> str:
     if status_value == "success":
         return "免密 SSH 已配置，VPS 记录已保存"
     if status_value == "waiting_confirmation":
-        return "免密 SSH 已配置，安装等待确认"
+        return "免密 SSH 已配置，等待确认主机指纹"
     return "VPS 接入流程未完成"
 
 
@@ -960,8 +1320,8 @@ def _bootstrap_next_step(status_value: str, run_install: bool, confirm_install: 
         return "查看 VPS 运行状态和订阅入口。"
     if status_value == "success":
         return "需要部署节点时再开启安装。"
-    if run_install and not confirm_install:
-        return "确认安装后重新提交。"
+    if status_value == "waiting_confirmation":
+        return "核对并确认主机指纹后继续安装。" if run_install and confirm_install else "核对并确认主机指纹。"
     return "查看失败步骤，修复后重新接入。"
 
 
@@ -992,7 +1352,9 @@ def _selected_protocols(value: Any) -> list[str]:
     normalized: list[str] = []
     for item in values:
         key = re.sub(r"[^a-z0-9]", "", str(item).lower())
-        if key in {"vless", "vlessreality"}:
+        if key in {"vlessking", "king"} or str(item).strip() == "王者方案":
+            normalized.append("vlessking")
+        elif key in {"vless", "vlessreality"}:
             normalized.append("vless")
         elif key in {"hysteria2", "hy2"}:
             normalized.append("hysteria2")
@@ -1033,7 +1395,7 @@ def _remote_network_service_unavailable(message: str) -> dict[str, Any]:
         "status": "unavailable",
         "latency_ms": None,
         "summary": message,
-        "checked_at": datetime.utcnow(),
+        "checked_at": utcnow(),
         "detected": {},
     }
 
@@ -1055,7 +1417,7 @@ def detect_server_state(server: Server) -> dict[str, Any]:
             "status": "unavailable",
             "latency_ms": latency,
             "summary": f"免密 SSH 登录失败：{message}",
-            "checked_at": datetime.utcnow(),
+            "checked_at": utcnow(),
             "detected": {},
         }
 
@@ -1066,7 +1428,7 @@ def detect_server_state(server: Server) -> dict[str, Any]:
         "status": "available",
         "latency_ms": latency,
         "summary": f"免密 SSH 检查完成，耗时 {latency} ms",
-        "checked_at": datetime.utcnow(),
+        "checked_at": utcnow(),
         "detected": detected,
     }
 
@@ -1114,6 +1476,7 @@ def _run_ssh_script(server: Server, script: str, *, timeout: int, action: str) -
     client = paramiko.SSHClient()
     expected_fingerprint = _embedded_host_key_fingerprint(server)
     client.set_missing_host_key_policy(_PinnedRemoteHostKeyPolicy(expected_fingerprint))
+    connected = False
     try:
         client.connect(
             hostname=str(getattr(server, "host", "")),
@@ -1127,19 +1490,24 @@ def _run_ssh_script(server: Server, script: str, *, timeout: int, action: str) -
             allow_agent=False,
         )
         _verify_remote_host_key(client, expected_fingerprint)
-        stdin, stdout, stderr = client.exec_command(_remote_shell_command(server), timeout=timeout)
-        stdin.write(script.replace("\r\n", "\n").replace("\r", "\n"))
-        stdin.flush()
-        stdin.channel.shutdown_write()
-        out = _decode_output(stdout.read())
-        err = _decode_output(stderr.read())
-        exit_status = stdout.channel.recv_exit_status()
+        connected = True
+        exit_status, out, err = exec_command_output(
+            client,
+            _remote_shell_command(server),
+            timeout=timeout,
+            stdin_data=script.replace("\r\n", "\n").replace("\r", "\n"),
+        )
     except _RemoteShellError as exc:
         return {"returncode": 1, "stdout": "", "stderr": redact_text(str(exc))}
     except paramiko.AuthenticationException:
         return {"returncode": 1, "stdout": "", "stderr": "SSH 认证失败，请检查 SSH 用户和目标服务器 authorized_keys。"}
     except (paramiko.SSHException, OSError, TimeoutError, ValueError) as exc:
         detail = str(exc).strip() or exc.__class__.__name__
+        if not connected and ("SSH protocol banner" in detail or "No existing session" in detail):
+            detail = (
+                "SSH 握手失败，尚未执行远端命令。"
+                "请检查 SSH 端口、代理路由或服务器连接限制。原始错误：" + detail
+            )
         return {"returncode": 1, "stdout": "", "stderr": redact_text(detail)}
     finally:
         client.close()
@@ -1181,41 +1549,23 @@ def _embedded_host_key_fingerprint(server: Server) -> str:
 
 
 def _load_ssh_private_key(private_key: str) -> paramiko.PKey:
-    key_classes = [
-        paramiko.RSAKey,
-        paramiko.ECDSAKey,
-        paramiko.Ed25519Key,
-        getattr(paramiko, "DSSKey", None),
-    ]
-    for key_class in [item for item in key_classes if item is not None]:
-        try:
-            return key_class.from_private_key(io.StringIO(private_key))
-        except (paramiko.SSHException, ValueError):
-            continue
-    raise _RemoteShellError("SSH 私钥无法用于连接目标服务器")
+    return load_private_key(
+        private_key,
+        error_factory=lambda _errors: _RemoteShellError("SSH 私钥无法用于连接目标服务器"),
+    )
 
 
-class _PinnedRemoteHostKeyPolicy(paramiko.MissingHostKeyPolicy):
+class _PinnedRemoteHostKeyPolicy(PinnedHostKeyPolicy):
     def __init__(self, expected_fingerprint: str) -> None:
-        self.expected_fingerprint = expected_fingerprint
-
-    def missing_host_key(self, client: paramiko.SSHClient, hostname: str, key: paramiko.PKey) -> None:
-        _compare_remote_host_key(key, self.expected_fingerprint)
-        client.get_host_keys().add(hostname, key.get_name(), key)
+        super().__init__(expected_fingerprint, error_factory=_RemoteShellError)
 
 
 def _verify_remote_host_key(client: paramiko.SSHClient, expected_fingerprint: str) -> None:
-    transport = client.get_transport()
-    key = transport.get_remote_server_key() if transport else None
-    _compare_remote_host_key(key, expected_fingerprint)
+    verify_connected_host_key(client, expected_fingerprint, error_factory=_RemoteShellError)
 
 
 def _compare_remote_host_key(key: paramiko.PKey | None, expected_fingerprint: str) -> None:
-    actual = _host_key_fingerprint(key)
-    if not actual:
-        raise _RemoteShellError("未获取到目标服务器主机指纹")
-    if not expected_fingerprint or not hmac.compare_digest(actual, expected_fingerprint):
-        raise _RemoteShellError("目标服务器主机指纹不匹配")
+    compare_host_key(key, expected_fingerprint, error_factory=_RemoteShellError)
 
 
 def apply_probe_result(server: Server, result: dict[str, Any]) -> None:
@@ -1254,10 +1604,6 @@ def apply_probe_result(server: Server, result: dict[str, Any]) -> None:
     server.subscription_url = None
     if detected.get("sni"):
         server.sni = detected["sni"]
-    if detected.get("rathole_endpoint"):
-        server.rathole_endpoint = detected["rathole_endpoint"]
-    if detected.get("tunnel_mode"):
-        server.tunnel_mode = detected["tunnel_mode"]
     subscription_total = _int_or_none(detected.get("subscription_total"))
     if subscription_total is not None:
         server.subscription_total = subscription_total
@@ -1287,8 +1633,6 @@ def _merge_detected_config(server: Server, result: dict[str, Any]) -> None:
         "public_endpoint",
         "public_subscription",
         "sni",
-        "rathole_endpoint",
-        "tunnel_mode",
     ):
         if detected.get(key):
             detected_config[key] = detected[key]
@@ -1308,6 +1652,7 @@ def _merge_detected_config(server: Server, result: dict[str, Any]) -> None:
 
 
 def build_install_plan(server: Server, config: dict[str, Any]) -> dict[str, Any]:
+    validate_king_config(config)
     protocols = [str(item) for item in config.get("protocols", []) if str(item).strip()]
     risk_items: list[dict[str, str]] = []
     if server.ssh_status != "available":
@@ -1317,7 +1662,9 @@ def build_install_plan(server: Server, config: dict[str, Any]) -> dict[str, Any]
     if not config.get("sni") and not server.sni:
         risk_items.append({"level": "low", "message": "SNI 未配置"})
     if "Hysteria2" in protocols:
-        risk_items.append({"level": "medium", "message": "Hysteria2 需要确认 UDP 入站策略"})
+        risk_items.append({"level": "medium", "message": "HY2 需要确认 UDP 入站策略"})
+    if "vlessking" in _selected_protocols(protocols):
+        risk_items.append({"level": "medium", "message": "VR 443 使用 TCP 443，订阅域名须直连本机并开放 80/443 端口"})
 
     risk_level = "low"
     if any(item["level"] == "high" for item in risk_items):
@@ -1336,7 +1683,7 @@ def build_install_plan(server: Server, config: dict[str, Any]) -> dict[str, Any]
         {
             "name": "备份现有配置",
             "status": "pending",
-            "detail": "保存 Sing-Box、Nginx、Rathole 和 Cloudflared 相关配置",
+            "detail": "保存现有服务和入口配置",
             "confidence": 94,
         },
         {
@@ -1377,7 +1724,7 @@ def prepare_vps_operation(server: Server, operation_type: str, *, confirm: bool 
         raise ValueError("不支持的 VPS 操作")
     plan = [_operation_step(label) for label in definition["steps"]]
     if operation_type in HIGH_RISK_OPERATION_TYPES:
-        if confirm and operation_type in {"install", "rotate-ports"}:
+        if confirm and operation_type in {"install", "rotate-ports", "update-sni", "update-sing-box"}:
             return execute_vps_operation(server, operation_type, config=config or {}, definition=definition, plan=plan)
         return {
             "title": f"{definition['title']} · {server.name}",
@@ -1406,23 +1753,25 @@ def execute_vps_operation(
     definition: dict[str, Any],
     plan: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    if operation_type in {"health", "verify-subscription", "tunnel-check"}:
+    if operation_type in {"health", "verify-subscription"}:
         probe = detect_server_state(server)
         detected = probe.get("detected") or {}
         public_subscription = detected.get("public_subscription") if isinstance(detected.get("public_subscription"), dict) else {}
         steps = [_operation_step("连接 VPS", "done" if probe.get("status") == "available" else "failed", probe.get("summary", ""))]
-        if operation_type in {"health", "verify-subscription"}:
-            sub_status = str(public_subscription.get("status") or detected.get("subscription_status") or "unchecked")
-            steps.append(
-                _operation_step(
-                    "验证公共订阅",
-                    "done" if sub_status == "available" else "failed" if sub_status == "failed" else "warning",
-                    _subscription_result_detail(public_subscription),
-                )
+        if operation_type == "health":
+            steps.append(_operation_step(
+                "读取运行状态",
+                "done" if probe.get("status") == "available" else "pending",
+                "已读取服务和系统状态" if probe.get("status") == "available" else "未能读取服务状态",
+            ))
+        sub_status = str(public_subscription.get("status") or detected.get("subscription_status") or "unchecked")
+        steps.append(
+            _operation_step(
+                "验证公共订阅",
+                "done" if sub_status == "available" else "failed" if sub_status == "failed" else "warning",
+                _subscription_result_detail(public_subscription),
             )
-        if operation_type in {"health", "tunnel-check"}:
-            tunnel_detail = detected.get("tunnel_mode") or detected.get("rathole_endpoint") or "未发现隧道入口"
-            steps.append(_operation_step("检查隧道", "done" if tunnel_detail != "未发现隧道入口" else "warning", str(tunnel_detail)))
+        )
         if operation_type == "health":
             steps.append(_operation_step("汇总风险", "done" if _probe_success(probe) else "warning", _health_summary(probe)))
         status_value = "success" if _operation_steps_ok(steps) else "failed" if any(item["status"] == "failed" for item in steps) else "warning"
@@ -1486,6 +1835,44 @@ def execute_vps_operation(
             "confirmations": [],
             "result": {**lint, "next_step": "" if status_value == "success" else "修复本地脚本或清单路径后重新预检。"},
         }
+    if operation_type == "update-website":
+        updated = run_sing_box_plus_update_website(server)
+        status_value = str(updated.get("status") or "failed")
+        return {
+            "title": f"{definition['title']} · {server.name}",
+            "task_type": f"vps_{operation_type}",
+            "operation_type": operation_type,
+            "status": status_value,
+            "risk_level": definition["risk_level"],
+            "plan": [{**item, "status": "done" if status_value == "success" else item["status"]} for item in plan],
+            "steps": updated["steps"],
+            "confirmations": [],
+            "result": {
+                "backup_path": updated.get("backup_path", ""),
+                "error": updated.get("error_tail", ""),
+                "next_step": "" if status_value == "success" else "查看失败步骤后重试。",
+            },
+        }
+    if operation_type == "shorten-node-names":
+        updated = run_sing_box_plus_shorten_node_names(server)
+        status_value = str(updated.get("status") or "failed")
+        return {
+            "title": f"{definition['title']} · {server.name}",
+            "task_type": f"vps_{operation_type}",
+            "operation_type": operation_type,
+            "status": status_value,
+            "risk_level": definition["risk_level"],
+            "plan": [{**item, "status": "done" if status_value == "success" else item["status"]} for item in plan],
+            "steps": updated["steps"],
+            "confirmations": [],
+            "result": {
+                "backup_path": updated.get("backup_path", ""),
+                "changed": updated.get("changed", 0),
+                "node_count": updated.get("node_count", 0),
+                "error": updated.get("error_tail", ""),
+                "next_step": "在客户端更新订阅。" if status_value == "success" else "查看失败步骤后重试。",
+            },
+        }
     if operation_type == "install":
         active_config = copy.deepcopy(config or getattr(server, "install_config", None) or {})
         if not active_config:
@@ -1542,6 +1929,49 @@ def execute_vps_operation(
                     "next_step": next_step,
                 }
             ),
+        }
+    if operation_type == "update-sni":
+        updated = run_sing_box_plus_update_sni(server, normalize_reality_sni(config.get("sni")))
+        status_value = updated["status"]
+        return {
+            "title": f"{definition['title']} · {server.name}",
+            "task_type": f"vps_{operation_type}", "operation_type": operation_type,
+            "status": status_value, "risk_level": definition["risk_level"],
+            "plan": plan, "steps": updated["steps"], "confirmations": [],
+            "result": scrub_sensitive_payload({
+                "backup_path": updated.get("backup_path", ""),
+                "probe_result": updated.get("probe_result"),
+                "error": updated.get("error_tail", ""),
+                "next_step": "" if status_value == "success" else "查看失败步骤后重新执行更新 SNI。",
+            }),
+        }
+    if operation_type == "update-sing-box":
+        updated = run_sing_box_update(server)
+        status_value = str(updated.get("status") or "failed")
+        if status_value == "failed":
+            next_step = "查看失败步骤和备份路径，确认服务状态后再操作。"
+        elif status_value == "warning":
+            next_step = "版本已检查，但远端状态复查未通过，请检查服务。"
+        else:
+            next_step = ""
+        return {
+            "title": f"{definition['title']} · {server.name}",
+            "task_type": f"vps_{operation_type}",
+            "operation_type": operation_type,
+            "status": status_value,
+            "risk_level": definition["risk_level"],
+            "plan": [{**item, "status": "done" if status_value == "success" else item["status"]} for item in plan],
+            "steps": updated["steps"],
+            "confirmations": [],
+            "result": scrub_sensitive_payload({
+                "backup_path": updated.get("backup_path", ""),
+                "previous_version": updated.get("previous_version", ""),
+                "target_version": updated.get("target_version", ""),
+                "update_status": updated.get("update_status", ""),
+                "probe_result": updated.get("probe_result"),
+                "error": updated.get("error_tail", ""),
+                "next_step": next_step,
+            }),
         }
     raise ValueError("不支持的 VPS 操作")
 
@@ -1711,6 +2141,13 @@ def is_deployment_host(server: Server) -> bool:
     return is_local_server(server) or str(getattr(server, "auth_type", "") or "") == "local-docker-socket"
 
 
+def _node_endpoint_host(uri: str) -> str:
+    try:
+        return (urlsplit(uri).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+
+
 def verify_public_subscription(
     url: str,
     *,
@@ -1764,12 +2201,15 @@ def verify_public_subscription(
                 "error": str(exc),
                 "probes": probes,
             }
-        expected_refs = sum(1 for line in lines if expected_node_host and expected_node_host in line)
-        blocked_refs = [
-            {"value": domain, "count": sum(1 for line in lines if domain in line)}
-            for domain in blocked
-            if sum(1 for line in lines if domain in line) > 0
-        ]
+        endpoint_hosts = [_node_endpoint_host(line) for line in lines]
+        expected_host = expected_node_host.lower().rstrip(".")
+        expected_refs = endpoint_hosts.count(expected_host) if expected_host else 0
+        blocked_refs = []
+        for domain in blocked:
+            normalized = domain.lower().rstrip(".")
+            count = sum(host == normalized or host.endswith(f".{normalized}") for host in endpoint_hosts)
+            if count:
+                blocked_refs.append({"value": domain, "count": count})
         status_value = "available"
         error = ""
         if expected_node_host and expected_refs <= 0:
@@ -1975,7 +2415,7 @@ def _subscription_url_from_inventory(server: Server) -> dict[str, str] | None:
     try:
         inventory_path = resolve_sing_box_inventory_path()
         raw = json.loads(inventory_path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError, json.JSONDecodeError):
+    except (FileNotFoundError, ValueError, json.JSONDecodeError, PermissionError):
         return None
     servers = raw.get("servers") if isinstance(raw, dict) else None
     if not isinstance(servers, list):
@@ -2110,8 +2550,8 @@ def _datetime_or_utcnow(value: Any) -> datetime:
         try:
             return datetime.fromisoformat(value)
         except ValueError:
-            return datetime.utcnow()
-    return datetime.utcnow()
+            return utcnow()
+    return utcnow()
 
 
 def _json_list(value: Any) -> list[Any]:
@@ -2517,7 +2957,6 @@ import pathlib
 import re
 import socket
 import ssl
-import subprocess
 from datetime import datetime, timezone
 
 
@@ -2604,7 +3043,7 @@ def config_summary():
         sni = tls.get("server_name") or handshake.get("server")
         if sni:
             sni_candidates.append(str(sni))
-        label = protocol_label(inbound_type)
+        label = "VLESS King" if tag == "vless-reality-king" else protocol_label(inbound_type)
         if label not in protocols:
             protocols.append(label)
         nodes.append({
@@ -2615,35 +3054,6 @@ def config_summary():
             "warp": str(tag).endswith("-warp"),
         })
     return nodes, protocols, sni_candidates
-
-
-def rathole_summary(target_host):
-    path = pathlib.Path("/etc/rathole/server.toml")
-    if not path.exists():
-        return "", ""
-    text = path.read_text(errors="ignore")
-    bind_match = re.search(r'(?m)^\s*bind_addr\s*=\s*"([^"]+)"', text)
-    type_match = re.search(r'(?m)^\s*type\s*=\s*"([^"]+)"', text)
-    endpoint = ""
-    if bind_match:
-        bind_addr = bind_match.group(1)
-        host, _, port = bind_addr.rpartition(":")
-        host = host.strip("[]")
-        if port:
-            if host in {"", "0.0.0.0", "::"}:
-                host = target_host
-            endpoint = f"{host}:{port}" if host else port
-    return endpoint, type_match.group(1) if type_match else ""
-
-
-def cloudflared_mode():
-    active = subprocess.run(["systemctl", "is-active", "cloudflared"], text=True, capture_output=True)
-    if active.stdout.strip() != "active":
-        return ""
-    unit = subprocess.run(["systemctl", "cat", "cloudflared"], text=True, capture_output=True).stdout
-    match = re.search(r"--protocol\s+([A-Za-z0-9_-]+)", unit)
-    protocol = match.group(1).upper() if match else ""
-    return f"cloudflared {protocol}".strip()
 
 
 def certificate_days(domain):
@@ -2658,6 +3068,7 @@ def certificate_days(domain):
         return int((expires - datetime.now(timezone.utc)).total_seconds() // 86400)
     except Exception:
         return None
+
 
 
 def mask_url(url):
@@ -2702,10 +3113,6 @@ if protocols:
 sni = main_env.get("REALITY_SERVER") or next((item for item in sni_candidates if item), "")
 emit("sni", sni)
 
-rathole_endpoint, rathole_type = rathole_summary(target_host)
-emit("rathole_endpoint", rathole_endpoint)
-tunnel_parts = [part for part in [cloudflared_mode(), f"rathole {rathole_type}".strip() if rathole_type else ""] if part]
-emit("tunnel_mode", " + ".join(tunnel_parts))
 days = certificate_days(domain)
 if days is not None:
     emit("certificate_days", days)

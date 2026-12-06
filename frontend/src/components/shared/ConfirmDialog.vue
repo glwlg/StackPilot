@@ -6,6 +6,8 @@ const props = defineProps<{
   title: string
   message: string
   confirmLabel?: string
+  cancelLabel?: string
+  showConfirm?: boolean
   busyLabel?: string
   danger?: boolean
   busy?: boolean
@@ -85,8 +87,8 @@ onBeforeUnmount(() => {
       <p>{{ message }}</p>
       <slot />
       <div class="modal-actions">
-        <button ref="cancelButtonRef" class="btn" type="button" :disabled="busy" @click="closeDialog">取消</button>
-        <button class="btn" :class="danger ? 'btn-danger' : 'btn-primary'" type="button" :disabled="busy || confirmDisabled" @click="$emit('confirm')">
+        <button ref="cancelButtonRef" class="btn" type="button" :disabled="busy" @click="closeDialog">{{ cancelLabel || '取消' }}</button>
+        <button v-if="showConfirm !== false" class="btn" :class="danger ? 'btn-danger' : 'btn-primary'" type="button" :disabled="busy || confirmDisabled" @click="$emit('confirm')">
           <span v-if="busy" class="btn-spinner" aria-hidden="true"></span>
           {{ busy ? busyLabel || '处理中' : confirmLabel || '确认' }}
         </button>

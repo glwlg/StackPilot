@@ -1,5 +1,6 @@
 import os
 import asyncio
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, Response, status
@@ -9,12 +10,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import auth, backups, batches, bootstrap, chatops, docker, files, marketplace, monitoring, overview, plugins, system, tasks, targets, vps
+from app.api import auth, backups, batches, bootstrap, derp, docker, files, marketplace, monitoring, openclash, overview, plugins, system, tasks, targets, vps, zoraxy
 from app.api import settings as settings_api
 from app.core.config import settings
 from app.core.database import SessionLocal, init_db
+from app.mcp.http import mcp_http_runtime, register_mcp_routes
+from app.services import docker_service
 from app.services.plugin_service import ensure_builtin_plugins
 from app.services.backup_service import run_backup_scheduler
+from app.services.derp_service import run_derp_scheduler
 from app.services.server_asset_service import ensure_control_plane_server
 
 API_PREFIX = "/api"
@@ -23,9 +27,45 @@ API_CACHE_HEADERS = {
     "Pragma": "no-cache",
     "Expires": "0",
 }
-SENSITIVE_VALIDATION_KEY_PARTS = ("password", "secret", "token", "credential", "private_key", "api_key")
+SENSITIVE_VALIDATION_KEY_PARTS = ("password", "secret", "token", "credential", "private_key", "api_key", "environment", "variable_updates", "manifest", "compose_content")
 
-app = FastAPI(title=settings.app_name, version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    await init_db()
+    async with SessionLocal() as session:
+        await ensure_control_plane_server(session)
+        await ensure_builtin_plugins(session)
+        await session.commit()
+    application.state.backup_scheduler_stop = asyncio.Event()
+    application.state.backup_scheduler_task = asyncio.create_task(
+        run_backup_scheduler(application.state.backup_scheduler_stop)
+    )
+    application.state.derp_scheduler_stop = asyncio.Event()
+    application.state.derp_scheduler_task = asyncio.create_task(
+        run_derp_scheduler(application.state.derp_scheduler_stop)
+    )
+    try:
+        async with mcp_http_runtime.lifespan():
+            yield
+    finally:
+        for stop_name, task_name in (
+            ("backup_scheduler_stop", "backup_scheduler_task"),
+            ("derp_scheduler_stop", "derp_scheduler_task"),
+        ):
+            stop_event = getattr(application.state, stop_name, None)
+            task = getattr(application.state, task_name, None)
+            if stop_event is not None:
+                stop_event.set()
+            if task is not None:
+                with suppress(asyncio.CancelledError):
+                    await task
+        close_docker = getattr(docker_service, "close_local_docker_client", None)
+        if callable(close_docker):
+            close_docker()
+
+
+app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -76,7 +116,7 @@ def sanitize_validation_errors(errors: list[dict[str, object]]) -> list[dict[str
 async def request_validation_exception_handler(request: Request, exc: RequestValidationError):
     _ = request
     return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422),
         content=jsonable_encoder({"detail": sanitize_validation_errors(exc.errors())}),
     )
 
@@ -87,27 +127,6 @@ async def prevent_api_response_caching(request: Request, call_next):
     if request.url.path == API_PREFIX or request.url.path.startswith(f"{API_PREFIX}/"):
         set_api_cache_headers(response)
     return response
-
-
-@app.on_event("startup")
-async def startup() -> None:
-    await init_db()
-    async with SessionLocal() as session:
-        await ensure_control_plane_server(session)
-        await ensure_builtin_plugins(session)
-        await session.commit()
-    app.state.backup_scheduler_stop = asyncio.Event()
-    app.state.backup_scheduler_task = asyncio.create_task(run_backup_scheduler(app.state.backup_scheduler_stop))
-
-
-@app.on_event("shutdown")
-async def shutdown() -> None:
-    task = getattr(app.state, "backup_scheduler_task", None)
-    stop_event = getattr(app.state, "backup_scheduler_stop", None)
-    if stop_event is not None:
-        stop_event.set()
-    if task is not None:
-        await task
 
 
 app.include_router(bootstrap.router, prefix=API_PREFIX)
@@ -126,7 +145,10 @@ app.include_router(files.router, prefix=API_PREFIX)
 app.include_router(backups.router, prefix=API_PREFIX)
 app.include_router(plugins.router, prefix=API_PREFIX)
 app.include_router(settings_api.router, prefix=API_PREFIX)
-app.include_router(chatops.router, prefix=API_PREFIX)
+app.include_router(openclash.router, prefix=API_PREFIX)
+app.include_router(derp.router, prefix=API_PREFIX)
+app.include_router(zoraxy.router, prefix=API_PREFIX)
+register_mcp_routes(app)
 
 
 @app.get("/api/health")

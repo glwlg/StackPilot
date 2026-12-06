@@ -1,8 +1,8 @@
 param(
-  [string]$HostName = "192.168.1.100",
-  [string]$User = "luwei",
-  [string]$RemoteDir = "/home/luwei/stackpilot-prod",
-  [string]$DataDir = "/home/luwei/stackpilot-prod/data",
+  [string]$HostName = "192.168.1.10",
+  [string]$User = "opsuser",
+  [string]$RemoteDir = "/opt/stackpilot-prod",
+  [string]$DataDir = "/opt/stackpilot-prod/data",
   [int]$Port = 32180,
   [string]$ServiceName = "stackpilot",
   [string]$SingBoxInventoryPath = "",
@@ -21,12 +21,12 @@ $secretBytes = New-Object byte[] 48
 [System.Security.Cryptography.RandomNumberGenerator]::Fill($secretBytes)
 $generatedSecret = -join ($secretBytes | ForEach-Object { $_.ToString("x2") })
 $runAsRoot = if ($UserService) { "false" } else { "true" }
-$glwlgRoot = Split-Path (Split-Path $workspace -Parent) -Parent
-$defaultSingBoxInventoryPath = Join-Path $glwlgRoot "Sing-Box-Plus\ops\servers.local.json"
+$parentWorkspaceRoot = Split-Path (Split-Path $workspace -Parent) -Parent
+$defaultSingBoxInventoryPath = Join-Path $parentWorkspaceRoot "Sing-Box-Plus\ops\servers.local.json"
 if ([string]::IsNullOrWhiteSpace($SingBoxInventoryPath) -and (Test-Path -LiteralPath $defaultSingBoxInventoryPath)) {
   $SingBoxInventoryPath = $defaultSingBoxInventoryPath
 }
-$defaultSingBoxScriptPath = Join-Path $glwlgRoot "Sing-Box-Plus\sing-box-plus.sh"
+$defaultSingBoxScriptPath = Join-Path $parentWorkspaceRoot "Sing-Box-Plus\sing-box-plus.sh"
 if ([string]::IsNullOrWhiteSpace($SingBoxScriptPath) -and (Test-Path -LiteralPath $defaultSingBoxScriptPath)) {
   $SingBoxScriptPath = $defaultSingBoxScriptPath
 }

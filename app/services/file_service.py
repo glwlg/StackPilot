@@ -3,9 +3,10 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+import tempfile
 import zipfile
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Iterator
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
@@ -13,6 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models import FileFavorite
+
+_VIRTUAL_DIR_NAMES = frozenset({"proc", "sys", "dev", "run"})
+_MAX_SCAN_ENTRIES = 100_000
+_MAX_EXTRACT_ENTRIES = 50_000
+_MAX_EXTRACT_BYTES = 2 * 1024 * 1024 * 1024
 
 
 def _server_root() -> Path:
@@ -135,20 +141,43 @@ async def delete_favorite(session: AsyncSession, favorite_id: int) -> dict:
     return {"id": favorite_id, "deleted": True}
 
 
+def _iter_walk_paths(root: Path, *, files_only: bool = False, max_entries: int = _MAX_SCAN_ENTRIES) -> Iterator[Path]:
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        current = Path(dirpath)
+        if os.name != "nt":
+            dirnames[:] = [
+                name
+                for name in dirnames
+                if not (name in _VIRTUAL_DIR_NAMES and (current == Path("/") or os.path.ismount(current / name)))
+            ]
+        if not files_only:
+            for name in dirnames:
+                if seen >= max_entries:
+                    return
+                seen += 1
+                yield current / name
+        for name in filenames:
+            if seen >= max_entries:
+                return
+            seen += 1
+            yield current / name
+
+
 def large_files(relative_path: str = "", limit: int = 50, min_size: int = 10 * 1024 * 1024) -> dict:
     root = resolve_workspace_path(relative_path)
     if not root.exists() or not root.is_dir():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目录不存在")
     rows = []
-    for item in root.rglob("*"):
-        if not item.is_file():
-            continue
+    for item in _iter_walk_paths(root, files_only=True):
         try:
+            if not item.is_file():
+                continue
             size = item.stat().st_size
+            if size >= min_size:
+                rows.append(path_info(item))
         except OSError:
             continue
-        if size >= min_size:
-            rows.append(path_info(item))
     rows.sort(key=lambda item: item["size"], reverse=True)
     return {"path": _relative_path(root), "matches": rows[: max(1, min(limit, 500))]}
 
@@ -159,13 +188,33 @@ def read_text_file(relative_path: str) -> dict:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文件不存在")
     if target.stat().st_size > 512 * 1024:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="文件超过 512 KB，不能直接编辑")
-    return {"path": _relative_path(target), "content": target.read_text(encoding="utf-8")}
+    try:
+        content = target.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="文件不是 UTF-8 文本") from exc
+    return {"path": _relative_path(target), "content": content}
 
 
 def write_text_file(relative_path: str, content: str) -> dict:
     target = resolve_workspace_path(relative_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    existing_mode: int | None = None
+    if target.exists():
+        try:
+            existing_mode = target.stat().st_mode & 0o777
+        except OSError:
+            existing_mode = None
+    fd, raw_tmp = tempfile.mkstemp(prefix=".stackpilot-write-", dir=target.parent)
+    tmp_path = Path(raw_tmp)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        if existing_mode is not None and os.name != "nt":
+            os.chmod(tmp_path, existing_mode)
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
     return {"path": _relative_path(target), "size": target.stat().st_size}
 
 
@@ -258,11 +307,15 @@ def search_paths(query: str, relative_path: str = "", limit: int = 100) -> dict:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="搜索目录不存在")
     matches = []
     needle = query.strip().lower()
-    for item in root.rglob("*"):
-        if len(matches) >= max(1, min(limit, 500)):
+    capped = max(1, min(limit, 500))
+    for item in _iter_walk_paths(root):
+        if len(matches) >= capped:
             break
         if needle in item.name.lower():
-            matches.append(path_info(item))
+            try:
+                matches.append(path_info(item))
+            except OSError:
+                continue
     return {"query": query, "path": _relative_path(root), "matches": matches}
 
 
@@ -292,12 +345,20 @@ def extract_archive(relative_path: str) -> dict:
     destination = resolve_workspace_path(str(Path(relative_path).with_suffix("")))
     if destination.exists():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="解压目录已存在")
-    destination.mkdir(parents=True)
+    resolved_destination = destination.resolve()
     with zipfile.ZipFile(target) as zip_file:
-        for member in zip_file.infolist():
-            member_path = (destination / member.filename).resolve()
-            if destination != member_path and destination not in member_path.parents:
+        infos = zip_file.infolist()
+        if len(infos) > _MAX_EXTRACT_ENTRIES:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="压缩包包含过多文件，无法直接解压")
+        total_size = 0
+        for member in infos:
+            total_size += max(0, int(member.file_size or 0))
+            if total_size > _MAX_EXTRACT_BYTES:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="压缩包解压体积过大，无法直接解压")
+            member_path = (resolved_destination / member.filename).resolve()
+            if resolved_destination != member_path and resolved_destination not in member_path.parents:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="压缩包包含非法路径")
+        destination.mkdir(parents=True)
         zip_file.extractall(destination)
     return path_info(destination)
 

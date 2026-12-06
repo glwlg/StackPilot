@@ -1,7 +1,7 @@
 param(
-  [string]$HostName = "192.168.1.100",
-  [string]$User = "luwei",
-  [string]$RemoteDir = "/home/luwei/stackpilot-prod",
+  [string]$HostName = "192.168.1.10",
+  [string]$User = "opsuser",
+  [string]$RemoteDir = "/opt/stackpilot-prod",
   [int]$Port = 32180
 )
 

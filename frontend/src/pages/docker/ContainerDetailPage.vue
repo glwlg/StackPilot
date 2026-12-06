@@ -5,6 +5,7 @@ import { Pause, Play, RefreshCw, RotateCw, SquareTerminal, Trash2 } from 'lucide
 import PageHeader from '@/components/shared/PageHeader.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import ActionConfirmDialog from '@/components/shared/ActionConfirmDialog.vue'
+import { containerBadgeStatus, containerDeleteNeedsForce, containerStatusLabel } from '@/components/docker/containerStatus'
 import { formatBytes } from '@/components/shared/Formatters'
 import { stackpilotApi } from '@/services/stackpilot'
 import { notifySuccess } from '@/services/notifications'
@@ -64,7 +65,7 @@ async function confirmAction() {
   try {
     const name = detail.value.name
     if (pending.value === 'delete') {
-      await stackpilotApi.removeContainer(detail.value.id, detail.value.status === 'running', target.scope)
+      await stackpilotApi.removeContainer(detail.value.id, containerDeleteNeedsForce(detail.value), target.scope)
       pending.value = null
       notifySuccess(`删除已执行：${name}`)
       await router.push('/docker/containers')
@@ -118,8 +119,9 @@ function confirmMessage() {
   if (pending.value !== 'delete') {
     return `将${actionName(pending.value)}容器：${detail.value.name}；${impactText(detail.value)}。运行状态可能短暂中断。`
   }
-  const forceText = detail.value.status === 'running' ? '当前容器正在运行，将强制删除。' : ''
-  return `将删除容器：${detail.value.name}；${impactText(detail.value)}。${forceText}`
+  const forceText = containerDeleteNeedsForce(detail.value) ? '容器仍在运行、暂停或重启中，将强制删除，相关服务可能中断。' : ''
+  const composeText = detail.value.compose_project ? '重新启动 Compose 项目时可能重新创建该容器。' : ''
+  return `将删除容器：${detail.value.name}；${impactText(detail.value)}。容器的可写层会被删除，挂载的数据卷和宿主机目录会保留。${forceText}${composeText}`
 }
 
 function busyLabel() {
@@ -152,7 +154,7 @@ watch(() => route.hash, () => {
 
     <div v-if="detail" class="metric-grid">
       <section class="metric-card">
-        <div><div class="metric-label">状态</div><div class="metric-value"><StatusBadge :status="detail.status" /></div></div>
+        <div><div class="metric-label">状态</div><div class="metric-value"><StatusBadge :status="containerBadgeStatus(detail)" :label="containerStatusLabel(detail)" /></div></div>
       </section>
       <section class="metric-card">
         <div><div class="metric-label">CPU</div><div class="metric-value">{{ detail.stats.cpu_percent ?? '--' }}%</div></div>

@@ -45,6 +45,25 @@
       "environment": {
         "GLANCES_OPT": "-w"
       },
+      "runtime_options": {
+        "host_pid": true
+      },
+      "mounts": [
+        {
+          "type": "bind",
+          "source": "/var/run/docker.sock",
+          "destination": "/var/run/docker.sock",
+          "read_only": true,
+          "description": "读取 Docker 容器信息"
+        },
+        {
+          "type": "bind",
+          "source": "/mnt",
+          "destination": "/mnt",
+          "read_only": true,
+          "description": "查看挂载目录"
+        }
+      ],
       "volumes": [],
       "install_enabled": true
     },

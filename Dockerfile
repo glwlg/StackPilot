@@ -1,7 +1,7 @@
 FROM node:24-bookworm-slim AS frontend-build
 WORKDIR /build/frontend
 COPY frontend/package*.json ./
-RUN npm install
+RUN npm ci
 COPY frontend ./
 RUN npm run build
 
@@ -26,4 +26,5 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 COPY --from=frontend-build /build/frontend/dist ./app/static/dist
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD curl -fsS http://127.0.0.1:8080/api/health || exit 1
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]

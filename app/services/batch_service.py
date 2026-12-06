@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import desc, select
+from fastapi.encoders import jsonable_encoder
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from app.models import OpsBatch, OpsBatchTarget, Server
+from app.models import OpsBatch, OpsBatchTarget, Server, utcnow
 from app.services.runner_service import RunnerService, command_risk_level
 from app.services.target_service import TargetScope, resolve_target_scope
 from app.services.vps_service import serialize_server
@@ -53,7 +55,7 @@ async def create_ops_batch(
             batch_id=batch.id,
             server_id=server.id,
             status="waiting_confirmation" if waiting_confirmation else "queued",
-            result={"server": serialize_server(server)},
+            result={"server": jsonable_encoder(serialize_server(server))},
         )
         for server in resolution.servers
     ]
@@ -88,7 +90,11 @@ async def retry_failed_targets(session: AsyncSession, batch_id: int) -> OpsBatch
 
 async def list_ops_batches(session: AsyncSession, *, limit: int = 50) -> list[dict[str, Any]]:
     batches = (await session.execute(select(OpsBatch).order_by(desc(OpsBatch.created_at), desc(OpsBatch.id)).limit(limit))).scalars().all()
-    return [await serialize_batch(session, batch, include_targets=False) for batch in batches]
+    summaries = await _batch_summaries(session, [batch.id for batch in batches])
+    return [
+        await serialize_batch(session, batch, include_targets=False, summary=summaries.get(batch.id))
+        for batch in batches
+    ]
 
 
 async def get_ops_batch(session: AsyncSession, batch_id: int) -> OpsBatch:
@@ -98,7 +104,13 @@ async def get_ops_batch(session: AsyncSession, batch_id: int) -> OpsBatch:
     return batch
 
 
-async def serialize_batch(session: AsyncSession, batch: OpsBatch, *, include_targets: bool = True) -> dict[str, Any]:
+async def serialize_batch(
+    session: AsyncSession,
+    batch: OpsBatch,
+    *,
+    include_targets: bool = True,
+    summary: dict[str, int] | None = None,
+) -> dict[str, Any]:
     payload = {
         "id": batch.id,
         "title": batch.title,
@@ -113,7 +125,7 @@ async def serialize_batch(session: AsyncSession, batch: OpsBatch, *, include_tar
         "created_at": batch.created_at,
         "updated_at": batch.updated_at,
         "targets": [],
-        "summary": await batch_summary(session, batch.id),
+        "summary": summary if summary is not None else await batch_summary(session, batch.id),
     }
     if include_targets:
         targets = (
@@ -123,16 +135,39 @@ async def serialize_batch(session: AsyncSession, batch: OpsBatch, *, include_tar
     return payload
 
 
-async def batch_summary(session: AsyncSession, batch_id: int) -> dict[str, int]:
-    targets = (await session.execute(select(OpsBatchTarget).where(OpsBatchTarget.batch_id == batch_id))).scalars().all()
+def _empty_batch_summary() -> dict[str, int]:
     return {
-        "total": len(targets),
-        "success": sum(1 for target in targets if target.status == "success"),
-        "failed": sum(1 for target in targets if target.status == "failed"),
-        "waiting_confirmation": sum(1 for target in targets if target.status == "waiting_confirmation"),
-        "running": sum(1 for target in targets if target.status == "running"),
-        "queued": sum(1 for target in targets if target.status == "queued"),
+        "total": 0,
+        "success": 0,
+        "failed": 0,
+        "waiting_confirmation": 0,
+        "running": 0,
+        "queued": 0,
     }
+
+
+async def _batch_summaries(session: AsyncSession, batch_ids: list[int]) -> dict[int, dict[str, int]]:
+    if not batch_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(OpsBatchTarget.batch_id, OpsBatchTarget.status, func.count(OpsBatchTarget.id))
+            .where(OpsBatchTarget.batch_id.in_(batch_ids))
+            .group_by(OpsBatchTarget.batch_id, OpsBatchTarget.status)
+        )
+    ).all()
+    summaries = {batch_id: _empty_batch_summary() for batch_id in batch_ids}
+    for batch_id, target_status, count in rows:
+        bucket = summaries.setdefault(int(batch_id), _empty_batch_summary())
+        qty = int(count or 0)
+        bucket["total"] += qty
+        if target_status != "total" and target_status in bucket:
+            bucket[target_status] += qty
+    return summaries
+
+
+async def batch_summary(session: AsyncSession, batch_id: int) -> dict[str, int]:
+    return (await _batch_summaries(session, [batch_id])).get(batch_id, _empty_batch_summary())
 
 
 def serialize_batch_target(target: OpsBatchTarget) -> dict[str, Any]:
@@ -161,38 +196,80 @@ async def _run_targets(
     params: dict[str, Any],
 ) -> None:
     server_map = {server.id: server for server in servers}
+    runner_service = RunnerService()
+    prepared: list[tuple[OpsBatchTarget, Server, Any]] = []
     for target in targets:
         server = server_map.get(target.server_id) or await session.get(Server, target.server_id)
         if server is None:
             target.status = "failed"
             target.stderr_summary = "目标服务器不存在"
+            target.finished_at = utcnow()
+            session.add(target)
+            continue
+        try:
+            runner = await runner_service.runner_for(session, server)
+        except HTTPException as exc:
+            target.status = "failed"
+            target.stderr_summary = str(exc.detail)
+            target.result = {"server": jsonable_encoder(serialize_server(server)), "detail": {"error": exc.detail}}
+            target.finished_at = utcnow()
+            session.add(target)
+            continue
+        except Exception as exc:
+            target.status = "failed"
+            target.stderr_summary = str(exc)
+            target.result = {"server": jsonable_encoder(serialize_server(server)), "detail": {"error": str(exc)}}
+            target.finished_at = utcnow()
+            session.add(target)
             continue
         target.status = "running"
-        target.started_at = datetime.utcnow()
+        target.started_at = utcnow()
         session.add(target)
-        await session.flush()
-        started = time.perf_counter()
-        try:
-            runner = await RunnerService().runner_for(session, server)
-            result = await run_in_threadpool(_execute_batch_operation, runner, batch.operation_type, params)
+        prepared.append((target, server, runner))
+
+    await session.flush()
+
+    semaphore = asyncio.Semaphore(max(1, int(batch.concurrency or 3)))
+
+    async def execute_prepared(
+        item: tuple[OpsBatchTarget, Server, Any],
+    ) -> tuple[OpsBatchTarget, Server, datetime, datetime, int, Any, BaseException | None]:
+        target, server, runner = item
+        async with semaphore:
+            started_at = utcnow()
+            started = time.perf_counter()
+            try:
+                result = await run_in_threadpool(_execute_batch_operation, runner, batch.operation_type, params)
+                error: BaseException | None = None
+            except Exception as exc:
+                result = None
+                error = exc
+            finished_at = utcnow()
+            duration_ms = max(1, round((time.perf_counter() - started) * 1000))
+            return target, server, started_at, finished_at, duration_ms, result, error
+
+    outcomes = await asyncio.gather(*(execute_prepared(item) for item in prepared)) if prepared else []
+    for target, server, started_at, finished_at, duration_ms, result, error in outcomes:
+        target.started_at = started_at
+        target.finished_at = finished_at
+        target.duration_ms = duration_ms
+        if error is None:
             payload = result.to_payload()
             target.status = "success" if payload["status"] == "success" else "failed"
             target.exit_code = payload["exit_code"]
             target.stdout_summary = payload["stdout_summary"]
             target.stderr_summary = payload["stderr_summary"]
-            target.result = {"server": serialize_server(server), "detail": payload["detail"]}
-        except HTTPException as exc:
+            target.result = {"server": jsonable_encoder(serialize_server(server)), "detail": payload["detail"]}
+        elif isinstance(error, HTTPException):
             target.status = "failed"
-            target.stderr_summary = str(exc.detail)
-            target.result = {"server": serialize_server(server), "detail": {"error": exc.detail}}
-        except Exception as exc:
+            target.stderr_summary = str(error.detail)
+            target.result = {"server": jsonable_encoder(serialize_server(server)), "detail": {"error": error.detail}}
+        else:
             target.status = "failed"
-            target.stderr_summary = str(exc)
-            target.result = {"server": serialize_server(server), "detail": {"error": str(exc)}}
-        target.finished_at = datetime.utcnow()
-        target.duration_ms = max(1, round((time.perf_counter() - started) * 1000))
+            target.stderr_summary = str(error)
+            target.result = {"server": jsonable_encoder(serialize_server(server)), "detail": {"error": str(error)}}
         session.add(target)
-        await session.flush()
+
     statuses = [target.status for target in targets]
     if statuses and all(item == "success" for item in statuses):
         batch.status = "success"

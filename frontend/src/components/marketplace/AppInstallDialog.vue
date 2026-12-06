@@ -2,13 +2,14 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { CircleCheck, CircleSlash, ExternalLink, Play, X } from 'lucide-vue-next'
 import BrandLogo from '@/components/marketplace/BrandLogo.vue'
+import AppMountEditor from '@/components/marketplace/AppMountEditor.vue'
 import OperationProgress from '@/components/shared/OperationProgress.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
 import { stackpilotApi } from '@/services/stackpilot'
 import { formatError } from '@/services/api'
 import { useTargetStore } from '@/stores/target'
-import type { AppInstallRecommendation, AppTemplate, OperationRecord, OperationStep } from '@/types'
+import type { AppInstallRecommendation, AppTemplate, AppTemplateMount, OperationRecord, OperationStep } from '@/types'
 
 const props = defineProps<{
   open: boolean
@@ -29,14 +30,26 @@ const name = ref('')
 const hostPort = ref(32101)
 const dataPath = ref('')
 const dataVolumeName = ref('')
+const registryConfigDir = ref('')
 const environment = ref<Record<string, string>>({})
+const hostPid = ref(false)
+const mounts = ref<AppTemplateMount[]>([])
+const hostNetwork = ref(false)
+const bridgePort = ref(32101)
 const error = ref('')
 const loadingRecommendation = ref(false)
 const submitting = ref(false)
+const checkedPort = ref<number | null>(null)
+const portAvailable = ref(false)
+const checkingPort = ref(false)
+const portError = ref('')
 let loadSeq = 0
+let portCheckSeq = 0
+let portCheckTimer: number | undefined
 let operationPollTimer: number | undefined
 
 const isInstallable = computed(() => props.app?.install_enabled === true)
+const isRemoteTarget = computed(() => target.selectedServers.length === 1 && target.selectedServers[0]?.auth_type !== 'local-docker-socket')
 const dataPathOptions = computed(() => recommendation.value?.data_paths?.length ? recommendation.value.data_paths : props.app?.volumes || [])
 const installOperation = computed(() => activeOperation.value || installResult.value?.operation || null)
 const isInstallRunning = computed(() => submitting.value || installOperation.value?.status === 'queued' || installOperation.value?.status === 'running')
@@ -48,18 +61,22 @@ const installUrl = computed(() => {
 })
 const installDisabled = computed(
   () => isInstallRunning.value || installSucceeded.value || loadingRecommendation.value || !target.scope || !isInstallable.value || !recommendation.value || !name.value.trim() || !hostPort.value
+    || checkingPort.value || !portAvailable.value || checkedPort.value !== Number(hostPort.value)
+    || recommendation.value.checks.checks.some((check) => check.name !== '端口' && check.status !== 'ok')
     || props.app?.environment_fields?.some((field) => field.required && !environment.value[field.key]?.trim()),
 )
+const checkStatus = computed(() => {
+  if (checkingPort.value) return 'checking'
+  if (portError.value) return 'failed'
+  if (checkedPort.value !== Number(hostPort.value)) return 'checking'
+  if (!portAvailable.value || recommendation.value?.checks.checks.some((check) => check.name !== '端口' && check.status !== 'ok')) return 'failed'
+  return 'ok'
+})
+const checkSummary = computed(() => checkingPort.value ? '正在检查端口' : portError.value || (checkStatus.value === 'ok' ? '检查通过' : '检查未通过'))
 const pendingInstallSteps = computed<OperationStep[]>(() => {
   const operation = installOperation.value
   if (operation?.steps?.length) return operation.steps
-  if (!isInstallRunning.value) return []
-  return [
-    { label: '检查端口和应用登记', detail: recommendation.value?.checks.summary || '已提交安装配置', status: 'done' },
-    { label: '准备网络和数据卷', detail: dataVolumeName.value || dataPath.value || '使用模板配置', status: 'checking' },
-    { label: '拉取镜像并启动容器', detail: props.app?.image || '', status: 'checking' },
-    { label: '检查访问入口', detail: `:${hostPort.value}`, status: 'pending' },
-  ]
+  return operation?.plan || []
 })
 const pendingInstallLabel = computed(() => {
   const latest = [...pendingInstallSteps.value].reverse().find((step) => step.status === 'checking' || step.status === 'running' || step.status === 'pending')
@@ -112,7 +129,11 @@ async function resetDialog() {
   hostPort.value = app.default_port
   dataPath.value = app.volumes[0] || ''
   dataVolumeName.value = ''
+  registryConfigDir.value = ''
   environment.value = Object.fromEntries((app.environment_fields || []).map((field) => [field.key, '']))
+  hostPid.value = app.runtime_options?.host_pid === true
+  mounts.value = (app.mounts || []).map((mount) => ({ ...mount }))
+  hostNetwork.value = app.runtime_options?.host_network === true
 
   if (app.install_enabled !== true) return
 
@@ -126,6 +147,8 @@ async function resetDialog() {
     if (current !== loadSeq || !props.open) return
     recommendation.value = next
     hostPort.value = next.recommended_port
+    bridgePort.value = next.recommended_port
+    if (hostNetwork.value) hostPort.value = app.container_port
     dataPath.value = next.primary_data_path
     dataVolumeName.value = next.volume_name
   } catch (err) {
@@ -137,6 +160,17 @@ async function resetDialog() {
 
 function isTerminalOperation(operation: OperationRecord) {
   return ['success', 'failed', 'cancelled', 'canceled'].includes(operation.status)
+}
+
+function changeNetworkMode(event: Event) {
+  const selected = (event.target as HTMLSelectElement).value === 'host'
+  if (selected) {
+    bridgePort.value = hostPort.value
+    hostPort.value = props.app?.container_port || 0
+  } else {
+    hostPort.value = bridgePort.value
+  }
+  hostNetwork.value = selected
 }
 
 function operationFailureText(operation: OperationRecord) {
@@ -196,14 +230,21 @@ async function install() {
       error.value = '请选择目标服务器。'
       return
     }
+    if (mounts.value.some((mount) => !mount.source.trim() || !mount.destination.trim())) {
+      throw new Error('请填写每个挂载的来源和容器路径')
+    }
     installResult.value = await stackpilotApi.installApp({
       target_scope: target.scope,
       app_key: app.key,
+      template_revision: app.template_revision,
       name: name.value,
       host_port: hostPort.value,
       data_path: dataPath.value,
       data_volume_name: dataVolumeName.value,
+      registry_config_dir: isRemoteTarget.value ? registryConfigDir.value.trim() : '',
       environment: environment.value,
+      mounts: mounts.value.map((mount) => ({ ...mount })),
+      runtime_options: { host_pid: hostPid.value, host_network: hostNetwork.value },
     })
     activeOperation.value = installResult.value.operation
     emit('operationUpdated', installResult.value.operation)
@@ -217,7 +258,44 @@ async function install() {
 }
 
 watch([() => props.open, () => props.app?.key, () => target.scopeQuery], resetDialog, { immediate: true })
-onUnmounted(clearOperationPoll)
+watch([() => props.open, () => props.app?.key, () => target.scopeQuery, hostPort], () => {
+  const seq = ++portCheckSeq
+  if (portCheckTimer) window.clearTimeout(portCheckTimer)
+  checkedPort.value = null
+  portAvailable.value = false
+  portError.value = ''
+  const port = Number(hostPort.value)
+  const key = props.app?.key
+  const scope = target.scope
+  if (!props.open || !key || !scope) {
+    checkingPort.value = false
+    return
+  }
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+    checkingPort.value = false
+    portError.value = '端口必须在 1024 到 65535 之间'
+    return
+  }
+  checkingPort.value = true
+  portCheckTimer = window.setTimeout(async () => {
+    try {
+      const result = await stackpilotApi.appInstallPortCheck(key, port, scope)
+      if (seq !== portCheckSeq) return
+      checkedPort.value = result.port
+      portAvailable.value = result.available
+      if (!result.available) portError.value = `端口 ${port} 已被占用`
+    } catch (err) {
+      if (seq === portCheckSeq) portError.value = formatError(err)
+    } finally {
+      if (seq === portCheckSeq) checkingPort.value = false
+    }
+  }, 300)
+}, { immediate: true })
+onUnmounted(() => {
+  ++portCheckSeq
+  if (portCheckTimer) window.clearTimeout(portCheckTimer)
+  clearOperationPoll()
+})
 </script>
 
 <template>
@@ -230,6 +308,7 @@ onUnmounted(clearOperationPoll)
             <span>安装应用</span>
             <h2>{{ app.name }}</h2>
             <p>{{ app.category }} · 端口 {{ shortPortText(app) }}</p>
+            <p>{{ app.source.name }} · Docker · {{ app.template_version || app.version }}</p>
           </div>
         </div>
         <button class="modal-close-button" type="button" aria-label="关闭" @click="closeDialog">
@@ -257,7 +336,7 @@ onUnmounted(clearOperationPoll)
             <div class="app-install-card-head">
               <h3>配置</h3>
               <StatusBadge v-if="loadingRecommendation" status="checking" label="检查中" />
-              <StatusBadge v-else-if="recommendation" :status="recommendation.checks.status" :label="recommendation.checks.summary" />
+              <StatusBadge v-else-if="recommendation" :status="checkStatus" :label="checkSummary" />
             </div>
 
             <div class="form-grid">
@@ -267,7 +346,17 @@ onUnmounted(clearOperationPoll)
               </div>
               <div class="field">
                 <label>访问端口</label>
-            <input v-model.number="hostPort" class="input" type="number" min="1024" max="65535" :disabled="isInstallRunning || installSucceeded" />
+            <input v-model.number="hostPort" class="input" type="number" min="1024" max="65535" :disabled="isInstallRunning || installSucceeded || hostNetwork" />
+              </div>
+            </div>
+            <div class="field">
+              <label>网络模式</label>
+              <select class="select" :value="hostNetwork ? 'host' : 'bridge'" :disabled="isInstallRunning || installSucceeded" @change="changeNetworkMode">
+                <option value="bridge">桥接网络</option>
+                <option value="host" :disabled="app.container_port < 1024">宿主网络</option>
+              </select>
+              <div v-if="hostNetwork" class="alert alert-warning">
+                应用使用宿主机网络，所有监听端口直接暴露在宿主机；访问端口为 {{ app.container_port }}。
               </div>
             </div>
 
@@ -277,7 +366,7 @@ onUnmounted(clearOperationPoll)
                 <input
                   v-model="environment[field.key]"
                   class="input mono"
-                  :type="field.type || 'text'"
+                  :type="field.type === 'password' ? 'password' : 'text'"
                   :required="field.required"
                   :autocomplete="field.type === 'password' ? 'new-password' : 'off'"
                   :disabled="isInstallRunning || installSucceeded"
@@ -289,8 +378,13 @@ onUnmounted(clearOperationPoll)
               <label>镜像</label>
               <input class="input mono" :value="app.image" readonly />
             </div>
+            <div v-if="isRemoteTarget" class="field">
+              <label>目标机 Docker 认证目录（可选）</label>
+              <input v-model="registryConfigDir" class="input mono" placeholder="/home/user/.docker" :disabled="isInstallRunning || installSucceeded" />
+              <small class="muted">私有仓库填写目标机上包含 config.json 的目录；该目录也用于后续更新。</small>
+            </div>
 
-            <div class="form-grid">
+            <div v-if="dataPathOptions.length" class="form-grid">
               <div class="field">
                 <label>数据目录</label>
             <select v-model="dataPath" class="select" :disabled="isInstallRunning || installSucceeded">
@@ -299,21 +393,33 @@ onUnmounted(clearOperationPoll)
               </div>
               <div class="field">
                 <label>数据卷</label>
-            <input v-model="dataVolumeName" class="input mono" :disabled="isInstallRunning || installSucceeded" />
+            <input v-model="dataVolumeName" class="input mono" placeholder="自动生成" :disabled="isInstallRunning || installSucceeded" />
               </div>
             </div>
+
+            <AppMountEditor v-model="mounts" :disabled="isInstallRunning || installSucceeded" />
+
+            <details>
+              <summary>其他运行参数</summary>
+              <label class="field">PID 命名空间
+                <select v-model="hostPid" class="select" :disabled="isInstallRunning || installSucceeded">
+                  <option :value="false">容器独立</option>
+                  <option :value="true">共享宿主机（--pid=host）</option>
+                </select>
+              </label>
+            </details>
 
             <div v-if="recommendation" class="inline-checklist app-install-checks">
               <div class="inline-checklist-header">
                 <strong>安装检查</strong>
-                <StatusBadge :status="recommendation.checks.status" :label="recommendation.checks.summary" />
+                <StatusBadge :status="checkStatus" :label="checkSummary" />
               </div>
               <table class="table">
                 <tbody>
                   <tr v-for="check in recommendation.checks.checks" :key="check.name">
                     <td>{{ check.name }}</td>
-                    <td>{{ check.detail }}</td>
-                    <td><StatusBadge :status="check.status" /></td>
+                    <td>{{ check.name === '端口' ? (checkingPort ? `正在检查 ${hostPort}` : portError || `${hostPort} 未发现监听`) : check.detail }}</td>
+                    <td><StatusBadge :status="check.name === '端口' ? checkStatus : check.status" /></td>
                   </tr>
                 </tbody>
               </table>
@@ -334,6 +440,14 @@ onUnmounted(clearOperationPoll)
             <div class="app-install-summary">
               <span>访问端口</span>
               <strong>{{ hostPort }}/{{ app.container_port }}</strong>
+            </div>
+            <div class="app-install-summary">
+              <span>模板来源</span>
+              <strong>{{ app.source.name }}</strong>
+            </div>
+            <div class="app-install-summary">
+              <span>维护者</span>
+              <strong>{{ app.maintainer || app.source.maintainer || '未提供' }}</strong>
             </div>
             <div class="app-install-capabilities">
               <span v-for="capability in app.capabilities.slice(0, 5)" :key="capability">{{ capability }}</span>

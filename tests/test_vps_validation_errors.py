@@ -5,6 +5,23 @@ from fastapi.testclient import TestClient
 
 from app.core.deps import get_current_user, require_admin
 from app.main import app
+from app.api.vps import _apply_install_config
+
+
+def test_apply_install_config_ignores_removed_optional_services():
+    server = SimpleNamespace(
+        install_config={"detected": {"rdp_guardian_status": "active", "derper_status": "active"}},
+        subscription_domain=None,
+        subscription_scheme=None,
+        expected_node_host=None,
+        sni=None,
+    )
+
+    config = _apply_install_config(server, {"rdp_suite_enabled": True, "derp_enabled": True})
+
+    assert "rdp_suite_enabled" not in config
+    assert "derp_enabled" not in config
+    assert config["detected"] == {"rdp_guardian_status": "active", "derper_status": "active"}
 
 
 def test_vps_bootstrap_422_response_redacts_password_input():
@@ -20,7 +37,7 @@ def test_vps_bootstrap_422_response_redacts_password_input():
             "/api/vps/bootstrap",
             json={
                 "name": "hk",
-                "host": "91.213.174.232",
+                "host": "203.0.113.32",
                 "port": 22,
                 "ssh_user": "root",
                 "password": secret,

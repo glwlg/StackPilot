@@ -7,23 +7,36 @@ from difflib import SequenceMatcher
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import shutil
 import socket
 import subprocess
+import threading
+import time
 from typing import Any
 
 import docker
+import paramiko
 from docker import errors as docker_errors
 from fastapi import HTTPException, status
 
 from app.core.config import settings
+from app.models import utcnow
+from app.services import compose_storage_service, docker_target, remote_docker_files
 
 APIError = docker_errors.APIError
 DockerException = docker_errors.DockerException
 NotFound = docker_errors.NotFound
+logger = logging.getLogger(__name__)
+
+_local_docker_lock = threading.Lock()
+_local_docker_client: docker.DockerClient | None = None
+_local_docker_factory: Any = None
+_local_docker_ping_at: float = 0.0
+_LOCAL_DOCKER_PING_TTL = 5.0
 
 _COMPOSE_FILE_NAMES = ("compose.yml", "compose.yaml", "docker-compose.yml", "docker-compose.yaml")
 _COMPOSE_KNOWN_ROOTS = (
@@ -31,8 +44,13 @@ _COMPOSE_KNOWN_ROOTS = (
     "/DATA/x-box/data/deployment_staging",
     "/opt",
     "/srv",
-    "/home/luwei/workspace",
+    str(Path.home() / "workspace"),
 )
+
+
+def _compose_known_roots() -> tuple[str, ...]:
+    configured = [item.strip() for item in settings.compose_scan_roots.split(",") if item.strip()]
+    return tuple(configured) if configured else _COMPOSE_KNOWN_ROOTS
 
 @dataclass(frozen=True)
 class DockerClientBundle:
@@ -48,6 +66,7 @@ class DockerExecSession:
     container_name: str
     shell: str = "sh"
     closed: bool = False
+    raw_socket: Any = None
 
     def read_output(self, size: int = 4096) -> bytes | None:
         if self.closed:
@@ -75,6 +94,8 @@ class DockerExecSession:
             if writer is None:
                 raise DockerException("Docker exec socket does not support writes")
             writer(payload)
+        except (socket.timeout, TimeoutError):
+            return
         except OSError:
             self.closed = True
 
@@ -93,17 +114,113 @@ class DockerExecSession:
 
     def close(self) -> None:
         self.closed = True
-        closer = getattr(self.socket, "close", None)
-        if closer is not None:
-            closer()
+        seen: set[int] = set()
+        for handle in (self.socket, self.raw_socket, getattr(self.raw_socket, "_response", None)):
+            if handle is None or id(handle) in seen:
+                continue
+            seen.add(id(handle))
+            closer = getattr(handle, "close", None)
+            if closer is not None:
+                try:
+                    closer()
+                except Exception:
+                    pass
+
+
+def _unwrap_exec_socket(exec_socket: Any) -> Any:
+    if isinstance(exec_socket, socket.SocketIO):
+        underlying = getattr(exec_socket, "_sock", None)
+        if underlying is not None:
+            return underlying
+    if (
+        getattr(exec_socket, "sendall", None) is None
+        and getattr(exec_socket, "send", None) is None
+        and getattr(exec_socket, "_sock", None) is not None
+    ):
+        return exec_socket._sock
+    return exec_socket
+
+
+def close_local_docker_client() -> None:
+    global _local_docker_client, _local_docker_factory, _local_docker_ping_at
+    with _local_docker_lock:
+        client = _local_docker_client
+        _local_docker_client = None
+        _local_docker_factory = None
+        _local_docker_ping_at = 0.0
+    if client is not None:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+def _get_local_docker_client() -> docker.DockerClient:
+    global _local_docker_client, _local_docker_factory, _local_docker_ping_at
+    factory = docker.from_env
+    now = time.monotonic()
+    stale_client = None
+    with _local_docker_lock:
+        if _local_docker_client is not None and _local_docker_factory is factory:
+            if now - _local_docker_ping_at < _LOCAL_DOCKER_PING_TTL:
+                return _local_docker_client
+            try:
+                _local_docker_client.ping()
+                _local_docker_ping_at = time.monotonic()
+                return _local_docker_client
+            except (DockerException, OSError):
+                stale_client = _local_docker_client
+                _local_docker_client = None
+                _local_docker_factory = None
+                _local_docker_ping_at = 0.0
+        elif _local_docker_client is not None:
+            stale_client = _local_docker_client
+            _local_docker_client = None
+            _local_docker_factory = None
+            _local_docker_ping_at = 0.0
+    if stale_client is not None:
+        try:
+            stale_client.close()
+        except Exception:
+            pass
+
+    client = factory(timeout=settings.docker_timeout)
+    try:
+        client.ping()
+    except Exception:
+        try:
+            client.close()
+        except Exception:
+            pass
+        raise
+    with _local_docker_lock:
+        if docker.from_env is factory:
+            if _local_docker_client is not None and _local_docker_factory is factory:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+                return _local_docker_client
+            _local_docker_client = client
+            _local_docker_factory = factory
+            _local_docker_ping_at = time.monotonic()
+    return client
 
 
 def get_docker_client() -> docker.DockerClient:
     try:
-        client = docker.from_env(timeout=settings.docker_timeout)
-        client.ping()
-        return client
-    except DockerException as exc:
+        target = docker_target.remote_target()
+        if target is not None:
+            return target.docker_client()
+        return _get_local_docker_client()
+    except HTTPException:
+        raise
+    except (DockerException, paramiko.SSHException, OSError) as exc:
+        if docker_target.remote_target() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="无法连接目标服务器的 Docker Engine，请检查 SSH 连接和 Docker 权限。",
+            ) from exc
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Docker 未连接：StackPilot 无法访问 Docker Engine。请确认 Docker Desktop 或 Docker daemon 已启动，当前运行用户有 Docker 访问权限，并在恢复连接后重试。",
@@ -137,7 +254,7 @@ def _docker_operation_error(action_label: str, exc: BaseException) -> HTTPExcept
         "重建容器": "请检查原容器状态、端口占用和镜像配置后重试。",
         "执行容器命令": "请确认容器仍在运行，命令和用户权限正确后重试。",
     }
-    _ = exc
+    logger.warning("Docker operation %s failed: %s", action_label, exc)
     reason = reasons.get(action_label, "Docker 未能完成该操作")
     next_step = next_steps.get(action_label, "请刷新目标状态后重试。")
     return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"{action_label}失败：{reason}。{next_step}")
@@ -190,7 +307,7 @@ def summarize_container(container: Any, *, include_stats: bool = False) -> dict[
     labels = _labels(attrs)
     state = attrs.get("State", {})
     stats = {}
-    if include_stats:
+    if include_stats and container.status == "running":
         try:
             raw = container.stats(stream=False)
             cpu_delta = raw.get("cpu_stats", {}).get("cpu_usage", {}).get("total_usage", 0) - raw.get(
@@ -443,9 +560,14 @@ def _delete_compose_manifest_files(config_files: list[dict[str, Any]]) -> dict[s
     deleted: list[str] = []
     errors: list[str] = []
     seen: set[str] = set()
+    if not config_files:
+        errors.append("未找到部署清单")
     for item in config_files:
         container_path = str(item.get("container_path") or "")
-        if not container_path or container_path in seen:
+        if not container_path:
+            errors.append(f"{item.get('host_path') or '部署清单'}: 路径未挂载")
+            continue
+        if container_path in seen:
             continue
         seen.add(container_path)
         path = Path(container_path)
@@ -548,10 +670,10 @@ def image_cleanup_plan() -> dict[str, Any]:
     return {"candidates": candidates, "total_reclaimable": total_reclaimable}
 
 
-def pull_image(image: str) -> dict[str, Any]:
+def pull_image(image: str, registry_config_dir: str = "") -> dict[str, Any]:
     client = get_docker_client()
     try:
-        pulled = client.images.pull(image)
+        pulled = remote_docker_files.pull_image(client, image, registry_config_dir)
         attrs = _safe_attrs(pulled)
         return {
             "id": pulled.id,
@@ -778,18 +900,80 @@ def remove_networks(network_ids: list[str]) -> dict[str, Any]:
     }
 
 
-def list_compose_projects() -> list[dict[str, Any]]:
+def _stackpilot_docker_project(item: dict[str, Any]) -> bool:
+    labels = item.get("labels") or {}
+    project = str(item.get("compose_project") or "")
+    return bool(
+        project.startswith("stackpilot-app-")
+        and labels.get("stackpilot.managed") == "true"
+        and labels.get("stackpilot.app_key")
+        and labels.get("stackpilot.runtime", "docker") == "docker"
+        and not labels.get("com.docker.compose.project.config_files")
+    )
+
+
+def is_stackpilot_docker_project(project_name: str) -> bool:
+    return any(
+        item.get("compose_project") == project_name and _stackpilot_docker_project(item)
+        for item in list_containers(all_containers=True)
+    )
+
+
+def list_compose_projects(excluded_projects: set[str] | None = None) -> list[dict[str, Any]]:
     projects: dict[str, dict[str, Any]] = defaultdict(lambda: {"name": "", "services": set(), "containers": []})
-    for item in list_containers(all_containers=True):
+    containers = list_containers(all_containers=True)
+    excluded = set(excluded_projects or ())
+    excluded.update(str(item["compose_project"]) for item in containers if _stackpilot_docker_project(item))
+    for item in containers:
         project = item.get("compose_project")
-        if not project:
+        if not project or project in excluded:
             continue
         projects[project]["name"] = project
         if item.get("compose_service"):
             projects[project]["services"].add(item["compose_service"])
         projects[project]["containers"].append(item)
 
+    if docker_target.remote_target() is not None:
+        result = []
+        for project in projects.values():
+            records: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for container in project["containers"]:
+                labels = container.get("labels") or {}
+                working_dir = str(labels.get("com.docker.compose.project.working_dir") or "")
+                for path in str(labels.get("com.docker.compose.project.config_files") or "").split(","):
+                    path = path.strip()
+                    if not path:
+                        continue
+                    path = os.path.normpath(path if path.startswith("/") else os.path.join(working_dir, path))
+                    if not path.startswith("/") or path in seen:
+                        continue
+                    seen.add(path)
+                    try:
+                        info = remote_docker_files.file_info(path, check_editable=False)
+                        readable, size = info["readable"], info["size"]
+                    except HTTPException:
+                        readable, size = False, 0
+                    records.append({
+                        "project": project["name"], "name": os.path.basename(path), "host_path": path,
+                        "container_path": path, "path": path, "source": "docker_label", "primary": not records,
+                        "mounted": False, "exists": readable, "readable": readable, "writable": False,
+                        "editable": False, "save_allowed": False, "readonly_reason": "远程配置文件暂不支持在此保存",
+                        "status": "readable" if readable else "unavailable",
+                        "status_label": "只读" if readable else "不可读取", "size": size, "modified_at": None,
+                    })
+            result.append({
+                "name": project["name"], "services": sorted(project["services"]),
+                "container_count": len(project["containers"]),
+                "running_count": sum(1 for item in project["containers"] if item["status"] == "running"),
+                "config_available": any(item["readable"] for item in records), "config_editable": False,
+                "config_file_count": len(records), "config_files": records, "containers": project["containers"],
+            })
+        return sorted(result, key=lambda item: item["name"])
+
     for project_name, hint in _known_compose_project_hints().items():
+        if project_name in excluded:
+            continue
         projects[project_name]["name"] = project_name
         projects[project_name]["services"].update(hint["services"])
 
@@ -857,7 +1041,7 @@ def save_compose_project_config(project_name: str, content: str, baseline_sha256
         )
     backup_dir = Path(settings.backup_dir) / "compose"
     backup_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
+    stamp = utcnow().strftime("%Y%m%d-%H%M%S")
     backup_path = backup_dir / f"{project_name}-{_compose_file_backup_name(file_record)}-{stamp}.yml"
     content_bytes = content.encode("utf-8")
     backup_path.write_bytes(current_bytes)
@@ -1069,7 +1253,7 @@ def recreate_container_with_image(container: Any, image: str | None = None, *, p
             raise _docker_operation_error("重建前拉取镜像", exc) from exc
 
     old_name = container.name
-    temp_name = f"{old_name}-previous-{datetime.utcnow().strftime('%Y%m%d%H%M%S')}"
+    temp_name = f"{old_name}-previous-{utcnow().strftime('%Y%m%d%H%M%S')}"
     was_running = container.status == "running"
     run_kwargs: dict[str, Any] = {
         "detach": True,
@@ -1210,11 +1394,33 @@ def compose_project_action(project_name: str, action: str, config_path: str | No
     }
 
 
-def remove_compose_project(project_name: str, delete_manifest: bool = False) -> dict[str, Any]:
+def compose_project_storage(project_name: str) -> dict[str, Any]:
+    preview = compose_storage_service.compose_storage_preview(get_docker_client(), project_name, settings.host_root_dir)
+    for item in preview["binds"]:
+        item.pop("_resolved", None)
+    return preview
+
+
+def remove_compose_project(
+    project_name: str,
+    delete_manifest: bool = False,
+    volumes: list[dict[str, str]] | None = None,
+    binds: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
     project_name = _normalize_compose_project_name(project_name)
     if not project_name:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="缺少 Compose 项目名称")
     config_files = _compose_config_files_without_not_found(project_name)
+    storage_client = None
+    selected_storage = {"volumes": [], "binds": []}
+    if volumes or binds:
+        storage_client = get_docker_client()
+        preview = compose_storage_service.compose_storage_preview(storage_client, project_name, settings.host_root_dir)
+        selected_storage = compose_storage_service.validate_storage_selection(preview, volumes or [], binds or [])
+        if not delete_manifest:
+            compose_storage_service.validate_preserved_manifests(
+                selected_storage["binds"], config_files, settings.host_root_dir
+            )
     primary_file = _primary_compose_file(config_files)
     command: list[str] = []
     output = ""
@@ -1257,6 +1463,13 @@ def remove_compose_project(project_name: str, delete_manifest: bool = False) -> 
         container_removed_count = fallback["container_removed_count"]
         network_removed_count = fallback["network_removed_count"]
     manifest_result = _delete_compose_manifest_files(config_files) if delete_manifest else {"deleted": [], "errors": []}
+    storage_result = (
+        compose_storage_service.delete_selected_storage(
+            storage_client, settings.host_root_dir, selected_storage, manifest_result["deleted"]
+        )
+        if storage_client is not None
+        else {"volumes_deleted": [], "binds_deleted": [], "errors": []}
+    )
     _forget_compose_project(project_name, hide=not delete_manifest, config_files=config_files)
     return {
         "project": project_name,
@@ -1270,7 +1483,8 @@ def remove_compose_project(project_name: str, delete_manifest: bool = False) -> 
         "used_compose_cli": used_compose_cli,
         "command": _compose_command_display(command) if command else "",
         "output": output,
-        "data_removed": False,
+        "data_removed": bool(storage_result["volumes_deleted"] or storage_result["binds_deleted"]),
+        **storage_result,
     }
 
 
@@ -1429,7 +1643,8 @@ def open_container_exec_session(
             user=user.strip() or None,
         )
         exec_id = str(exec_payload.get("Id") if isinstance(exec_payload, dict) else exec_payload)
-        exec_socket = client.api.exec_start(exec_id, tty=True, socket=True)
+        raw_exec_socket = client.api.exec_start(exec_id, tty=True, socket=True)
+        exec_socket = _unwrap_exec_socket(raw_exec_socket)
         timeout_setter = getattr(exec_socket, "settimeout", None)
         if timeout_setter is not None:
             timeout_setter(0.2)
@@ -1440,6 +1655,7 @@ def open_container_exec_session(
             container_id=container.id,
             container_name=container.name,
             shell=shell_command[0],
+            raw_socket=raw_exec_socket,
         )
         session.resize(cols, rows)
         return session
@@ -1489,9 +1705,15 @@ def port_is_allocated(host_port: int) -> bool:
 
 
 def next_available_port(start_port: int) -> int:
+    allocated_ports = {
+        int(port["host_port"])
+        for container in list_containers(all_containers=True)
+        for port in container.get("ports", [])
+        if port.get("host_port") is not None
+    }
     port = max(1024, min(start_port, 65535))
     while port <= 65535:
-        if not port_is_allocated(port):
+        if port not in allocated_ports:
             return port
         port += 1
     raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="没有可用端口")
@@ -1583,7 +1805,7 @@ def _scan_compose_config_candidates(project_name: str | None = None) -> dict[str
         seen.add(key)
         candidates[normalized_project].append({"host_path": normalized_path, "source": source})
 
-    roots = [(str(settings.managed_apps_dir), "stackpilot"), *[(root, "known_path") for root in _COMPOSE_KNOWN_ROOTS]]
+    roots = [(str(settings.managed_apps_dir), "stackpilot"), *[(root, "known_path") for root in _compose_known_roots()]]
     expected_project = _normalize_compose_project_name(project_name or "")
     for root_host_path, source in roots:
         root_path = _compose_existing_host_path(root_host_path)
@@ -1672,7 +1894,7 @@ def _remember_compose_project(project_name: str, config_files: list[dict[str, An
     }
     if comparable_existing == next_record:
         return
-    next_record["updated_at"] = datetime.utcnow().isoformat() + "Z"
+    next_record["updated_at"] = utcnow().isoformat() + "Z"
     projects[normalized_project] = next_record
     _save_compose_project_registry(registry)
 
@@ -1705,7 +1927,7 @@ def _forget_compose_project(project_name: str, *, hide: bool, config_files: list
         "config_paths": config_paths,
         "services": sorted(str(item) for item in existing.get("services", []) if str(item).strip()),
         "deleted": True,
-        "updated_at": datetime.utcnow().isoformat() + "Z",
+        "updated_at": utcnow().isoformat() + "Z",
     }
     _save_compose_project_registry(registry)
 
@@ -1997,6 +2219,8 @@ def _compose_service_names(lines: list[str]) -> list[str]:
 
 
 def _volume_sizes() -> dict[str, int]:
+    if docker_target.remote_target() is not None:
+        return {}
     root = Path(settings.host_docker_volumes_dir) if settings.host_docker_volumes_dir else None
     if root is None or not root.exists():
         return {}

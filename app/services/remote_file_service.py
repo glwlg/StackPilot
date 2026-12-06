@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import base64
 import errno
-import hashlib
-import hmac
 import io
 import posixpath
 import stat
@@ -16,6 +13,7 @@ from fastapi import HTTPException, status
 
 from app.models import Server, ServerCredential
 from app.services.runner_service import ensure_trusted_host_key
+from app.services.ssh_client import load_private_key, open_pinned_ssh_client
 
 
 class RemoteFileService:
@@ -109,6 +107,58 @@ class RemoteFileService:
                     return posixpath.basename(target) or "download", remote_file.read()
             except OSError as exc:
                 _raise_file_error(exc, "文件不可下载")
+
+    def open_download_stream(
+        self,
+        relative_path: str,
+        *,
+        chunk_size: int = 65536,
+    ) -> tuple[str, int | None, Iterator[bytes]]:
+        client, sftp = self._open_sftp_connection()
+        remote_file = None
+        try:
+            target = _absolute_path(relative_path)
+            attrs = _stat(sftp, target, missing_detail="文件不存在")
+            if not stat.S_ISREG(attrs.st_mode):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文件不存在")
+            size = int(attrs.st_size) if attrs.st_size is not None else None
+            try:
+                remote_file = sftp.open(target, "rb")
+            except OSError as exc:
+                _raise_file_error(exc, "文件不可下载")
+            filename = posixpath.basename(target) or "download"
+        except BaseException:
+            if remote_file is not None:
+                try:
+                    remote_file.close()
+                except OSError:
+                    pass
+            try:
+                sftp.close()
+            except OSError:
+                pass
+            client.close()
+            raise
+
+        def iterator() -> Iterator[bytes]:
+            try:
+                while True:
+                    chunk = remote_file.read(chunk_size)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                try:
+                    remote_file.close()
+                except OSError:
+                    pass
+                try:
+                    sftp.close()
+                except OSError:
+                    pass
+                client.close()
+
+        return filename, size, iterator()
 
     def write_text_file(self, relative_path: str, content: str) -> dict:
         with self._sftp() as sftp:
@@ -277,34 +327,40 @@ class RemoteFileService:
                             remote_file.write(zip_file.read(member))
             return self._path_info(sftp, destination, "解压目录不存在")
 
-    @contextmanager
-    def _sftp(self) -> Iterator[paramiko.SFTPClient]:
+    def _open_sftp_connection(self) -> tuple[paramiko.SSHClient, paramiko.SFTPClient]:
         ensure_trusted_host_key(self.credential)
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(_PinnedHostKeyPolicy(self.credential.host_key_fingerprint or ""))
-        sftp = None
+        client: paramiko.SSHClient | None = None
         try:
-            client.connect(
+            client = open_pinned_ssh_client(
                 hostname=self.server.host,
                 port=int(self.server.port or 22),
                 username=self.credential.username or self.server.ssh_user or "root",
-                pkey=_load_private_key(self.private_key),
+                private_key=self.private_key,
+                expected_fingerprint=self.credential.host_key_fingerprint or "",
                 timeout=12,
-                banner_timeout=12,
-                auth_timeout=12,
-                look_for_keys=False,
-                allow_agent=False,
+                key_loader=_load_private_key,
             )
-            _verify_connected_host_key(client, self.credential.host_key_fingerprint or "")
             sftp = client.open_sftp()
-            yield sftp
         except HTTPException:
+            if client is not None:
+                client.close()
             raise
         except (paramiko.AuthenticationException, paramiko.SSHException, OSError) as exc:
+            if client is not None:
+                client.close()
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"远程文件连接失败：{exc}") from exc
+        return client, sftp
+
+    @contextmanager
+    def _sftp(self) -> Iterator[paramiko.SFTPClient]:
+        client, sftp = self._open_sftp_connection()
+        try:
+            yield sftp
         finally:
-            if sftp is not None:
+            try:
                 sftp.close()
+            except OSError:
+                pass
             client.close()
 
     def _path_info(self, sftp: paramiko.SFTPClient, path: str, missing_detail: str) -> dict:
@@ -356,48 +412,14 @@ class RemoteFileService:
             zip_file.writestr(entry_name or posixpath.basename(path), remote_file.read())
 
 
-class _PinnedHostKeyPolicy(paramiko.MissingHostKeyPolicy):
-    def __init__(self, expected_fingerprint: str) -> None:
-        self.expected_fingerprint = expected_fingerprint
-
-    def missing_host_key(self, client: paramiko.SSHClient, hostname: str, key: paramiko.PKey) -> None:
-        _compare_host_key(key, self.expected_fingerprint)
-        client.get_host_keys().add(hostname, key.get_name(), key)
-
-
 def _load_private_key(private_key: str) -> paramiko.PKey:
-    key_classes = [
-        paramiko.RSAKey,
-        paramiko.ECDSAKey,
-        paramiko.Ed25519Key,
-        getattr(paramiko, "DSSKey", None),
-    ]
-    errors = []
-    for key_class in [item for item in key_classes if item is not None]:
-        try:
-            return key_class.from_private_key(io.StringIO(private_key))
-        except (paramiko.SSHException, ValueError) as exc:
-            errors.append(str(exc))
-    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="SSH 私钥无法用于远程文件连接")
-
-
-def _verify_connected_host_key(client: paramiko.SSHClient, expected_fingerprint: str) -> None:
-    transport = client.get_transport()
-    key = transport.get_remote_server_key() if transport else None
-    _compare_host_key(key, expected_fingerprint)
-
-
-def _compare_host_key(key: paramiko.PKey | None, expected_fingerprint: str) -> None:
-    if key is None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="未获取到目标服务器主机指纹")
-    actual = _host_key_fingerprint(key)
-    if not expected_fingerprint or not hmac.compare_digest(actual, expected_fingerprint):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="目标服务器主机指纹不匹配")
-
-
-def _host_key_fingerprint(key: paramiko.PKey) -> str:
-    digest = hashlib.sha256(key.asbytes()).digest()
-    return "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
+    return load_private_key(
+        private_key,
+        error_factory=lambda _errors: HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="SSH 私钥无法用于远程文件连接",
+        ),
+    )
 
 
 def _absolute_path(path: str) -> str:

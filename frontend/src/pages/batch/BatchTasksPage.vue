@@ -5,7 +5,9 @@ import { RefreshCw, RotateCcw, Send } from 'lucide-vue-next'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
+import WorkspaceTabs from '@/components/shared/WorkspaceTabs.vue'
 import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
+import { TASKS_WORKSPACE_TABS } from '@/data/workspaceTabs'
 import { formatDate } from '@/components/shared/Formatters'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
@@ -80,8 +82,9 @@ onMounted(load)
 <template>
   <section class="page">
     <PageHeader title="批量任务" description="按当前目标范围执行连通性、资源和服务状态检查。">
-      <button class="btn" type="button" :disabled="loading" @click="load"><RefreshCw :size="17" />刷新</button>
+      <button class="btn" type="button" :disabled="loading" @click="load"><RefreshCw :size="16" aria-hidden="true" />刷新</button>
     </PageHeader>
+    <WorkspaceTabs :items="TASKS_WORKSPACE_TABS" aria-label="任务工作区" />
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
 
     <TargetCapabilityGate capability="ssh">

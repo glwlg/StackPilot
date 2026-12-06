@@ -12,6 +12,7 @@ import {
   Layers,
   Package,
   PackageSearch,
+  Pencil,
   PlayCircle,
   Plus,
   RefreshCw,
@@ -20,6 +21,7 @@ import {
   Trash2,
 } from 'lucide-vue-next'
 import AppInstallDialog from '@/components/marketplace/AppInstallDialog.vue'
+import ComposeTemplateInstallDialog from '@/components/marketplace/ComposeTemplateInstallDialog.vue'
 import BrandLogo from '@/components/marketplace/BrandLogo.vue'
 import ActionConfirmDialog from '@/components/shared/ActionConfirmDialog.vue'
 import PageHeader from '@/components/shared/PageHeader.vue'
@@ -28,6 +30,15 @@ import { useRouteQueryState } from '@/composables/useRouteQueryState'
 import { stackpilotApi } from '@/services/stackpilot'
 import { formatError } from '@/services/api'
 import { useTargetStore } from '@/stores/target'
+import {
+  domainHostForInstance,
+  domainUrlForInstance,
+  lanAddressLabelForInstance,
+  lanUrlForInstance,
+  launchUrlForInstance,
+  logoKeyForInstance,
+  portSummaryForInstance,
+} from '@/utils/appRuntime'
 import type { AppInstance, AppTemplate, OperationRecord, OperationStep } from '@/types'
 
 const route = useRoute()
@@ -40,6 +51,8 @@ const error = ref('')
 const query = ref('')
 const category = ref('all')
 const sortKey = ref('default')
+const sourceFilter = ref('all')
+const runtimeFilter = ref('all')
 const loading = ref(false)
 const deleting = ref<AppTemplate | null>(null)
 const installingApp = ref<AppTemplate | null>(null)
@@ -66,9 +79,11 @@ const filteredApps = computed(() => {
   const needle = query.value.trim().toLowerCase()
   const rows = apps.value.filter((app) => {
     const matchesCategory = category.value === 'all' || app.category === category.value
+    const matchesSource = sourceFilter.value === 'all' || app.source.key === sourceFilter.value
+    const matchesRuntime = runtimeFilter.value === 'all' || app.runtime === runtimeFilter.value
     const matchesQuery =
       !needle || [app.name, app.key, app.category, app.description, app.image, app.version, ...app.capabilities].some((item) => item.toLowerCase().includes(needle))
-    return matchesCategory && matchesQuery
+    return matchesCategory && matchesSource && matchesRuntime && matchesQuery
   })
   return rows.sort((left, right) => {
     if (sortKey.value === 'installed') return Number(installed(right)) - Number(installed(left)) || left.name.localeCompare(right.name)
@@ -78,6 +93,7 @@ const filteredApps = computed(() => {
 })
 
 const categories = computed(() => Array.from(new Set(apps.value.map((app) => app.category))).sort())
+const sources = computed(() => Array.from(new Map(apps.value.map((app) => [app.source.key, app.source])).values()))
 
 const categoryTabs = computed(() => ['all', ...categories.value])
 
@@ -95,7 +111,7 @@ const pagedApps = computed(() => {
 const metrics = computed(() => ({
   total: apps.value.length,
   installable: apps.value.filter(isInstallable).length,
-  installed: apps.value.filter((app) => installed(app)).length,
+  installed: instances.value.length,
   custom: apps.value.filter((app) => app.custom).length,
   running: instances.value.filter((instance) => instance.status === 'running' || instance.container?.state === 'running').length,
 }))
@@ -222,15 +238,42 @@ async function handleOperationFinished(operation: OperationRecord) {
 }
 
 function installed(app: AppTemplate) {
-  return instances.value.some((instance) => instance.app_key === app.key)
+  return instances.value.some((instance) => matchesTemplate(instance, app))
 }
 
 function installedInstance(app: AppTemplate) {
-  return instances.value.find((instance) => instance.app_key === app.key)
+  return instances.value.find((instance) => matchesTemplate(instance, app))
+}
+
+function matchesTemplate(instance: AppInstance, app: AppTemplate) {
+  if (instance.app_key !== app.key) return false
+  if (app.runtime === 'compose') return instance.config?.runtime === 'compose'
+  return instance.config?.runtime !== 'compose' && instance.config?.runtime !== 'systemd'
+    && instance.config?.origin !== 'external-container'
+}
+
+function serverHostFor(instance: AppInstance) {
+  return target.servers.find((s) => s.id === instance.server_id)?.host
 }
 
 function instanceUrl(app: AppTemplate) {
-  return installedInstance(app)?.url || ''
+  const inst = installedInstance(app)
+  if (!inst) return ''
+  return launchUrlForInstance(inst, serverHostFor(inst)) || ''
+}
+
+function instanceLanUrl(app: AppTemplate) {
+  const inst = installedInstance(app)
+  if (!inst) return ''
+  const domain = domainUrlForInstance(inst)
+  const lan = lanUrlForInstance(inst, serverHostFor(inst))
+  return domain && lan ? lan : ''
+}
+
+function instanceLanTitle(app: AppTemplate) {
+  const inst = installedInstance(app)
+  if (!inst) return ''
+  return lanAddressLabelForInstance(inst, serverHostFor(inst)) || portSummaryForInstance(inst)
 }
 
 function portText(app: AppTemplate) {
@@ -299,7 +342,7 @@ function changePage(direction: -1 | 1) {
 }
 
 async function requestInstall(app: AppTemplate) {
-  if (!isInstallable(app) || installed(app)) return
+  if (!isInstallable(app)) return
   installingApp.value = app
   await router.replace({ path: '/marketplace', query: { ...route.query, install: app.key } })
 }
@@ -364,7 +407,7 @@ function operationDetail(operation: OperationRecord) {
   return next?.label || ''
 }
 
-watch([query, category, sortKey, pageSize], () => {
+watch([query, category, sourceFilter, runtimeFilter, sortKey, pageSize], () => {
   currentPage.value = 1
 })
 
@@ -415,42 +458,40 @@ onUnmounted(() => {
 
 <template>
   <section class="page marketplace-page">
-    <PageHeader title="应用市场" description="发现、部署并管理服务器应用。">
+    <PageHeader title="应用市场" :description="`发现、部署并管理服务器应用 · 当前安装目标：${target.targetLabel}`">
       <label class="marketplace-search" aria-label="搜索应用">
-        <Search :size="16" />
+        <Search :size="15" />
         <input v-model="query" aria-label="搜索应用" placeholder="搜索应用名称、功能或关键词" />
       </label>
-      <RouterLink class="btn" to="/marketplace/templates/new"><Plus :size="16" />自定义模板</RouterLink>
-      <button class="btn" :disabled="loading" type="button" @click="load"><RefreshCw :size="16" />刷新</button>
+      <RouterLink class="btn btn-small" to="/marketplace/templates/new"><Plus :size="14" />自定义模板</RouterLink>
+      <RouterLink class="btn btn-small" to="/marketplace/templates/compose/new"><Plus :size="14" />Compose 模板</RouterLink>
+      <RouterLink class="btn btn-small" to="/marketplace/sources">应用源</RouterLink>
+      <button class="btn btn-small" :disabled="loading" type="button" @click="load"><RefreshCw :size="14" />刷新</button>
     </PageHeader>
 
     <div class="marketplace-body">
       <div class="marketplace-maincolumn">
         <div v-if="error" class="alert alert-danger">{{ error }}</div>
-        <div class="alert overview-target-alert">
-          <strong>安装目标</strong>
-          <span>{{ target.targetLabel }}</span>
-        </div>
         <StateBlock v-if="loading && !apps.length" title="正在读取应用市场" description="正在加载模板、安装状态和实例登记。" />
 
         <section v-if="recommendedApps.length" class="panel marketplace-block">
           <div class="panel-header">
-            <h2 class="panel-title"><PlayCircle :size="16" />推荐安装</h2>
+            <h2 class="panel-title"><PlayCircle :size="15" />推荐安装</h2>
           </div>
           <div class="panel-body">
-          <div class="recommended-rail">
+          <div class="recommended-rail recommended-rail-4">
             <article v-for="app in recommendedApps" :key="app.key" class="recommended-card">
               <div class="recommended-main">
-                <BrandLogo :app-key="app.key" :app-name="app.name" size="large" />
+                <BrandLogo :app-key="app.key" :app-name="app.name" size="small" />
                 <div class="recommended-copy">
                   <h2>{{ app.name }}</h2>
                   <p>{{ app.category }}</p>
                 </div>
               </div>
               <div class="recommended-meta">
-                <span class="port-pill">端口: {{ shortPortText(app) }}</span>
+                <span class="port-pill">{{ app.runtime === 'compose' ? 'Compose 多服务' : `端口 ${shortPortText(app)}` }}</span>
               </div>
-              <button class="btn btn-primary" type="button" @click="requestInstall(app)">安装</button>
+              <button class="btn btn-accent-soft btn-small" type="button" @click="requestInstall(app)">安装</button>
             </article>
           </div>
           </div>
@@ -462,9 +503,20 @@ onUnmounted(() => {
               <h2>全部应用</h2>
               <p>{{ filteredApps.length }} / {{ apps.length }} 个应用</p>
             </div>
-            <select v-model="sortKey" class="sort-select" aria-label="排序方式">
-              <option v-for="item in sortOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
-            </select>
+            <div class="toolbar">
+              <select v-model="sourceFilter" class="sort-select" aria-label="模板来源">
+                <option value="all">全部来源</option>
+                <option v-for="item in sources" :key="item.key" :value="item.key">{{ item.name }}</option>
+              </select>
+              <select v-model="runtimeFilter" class="sort-select" aria-label="运行方式">
+                <option value="all">全部运行方式</option>
+                <option value="docker">Docker</option>
+                <option value="compose">Compose</option>
+              </select>
+              <select v-model="sortKey" class="sort-select" aria-label="排序方式">
+                <option v-for="item in sortOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
+              </select>
+            </div>
           </div>
           <div v-if="apps.length" class="category-tabs-wrap" :class="{ 'has-overflow': categoryTabs.length > 6 }">
             <button class="category-scroll-btn" type="button" aria-label="上一组分类" @click="scrollCategoryTabs(-1)"><ChevronLeft :size="18" /></button>
@@ -489,19 +541,31 @@ onUnmounted(() => {
                 <div>
                   <strong>{{ app.name }}</strong>
                   <small>{{ app.description }}</small>
+                  <small>{{ app.source.name }} · {{ app.runtime === 'compose' ? 'Compose' : 'Docker' }} · {{ app.template_version || app.version }}</small>
                 </div>
               </div>
               <span class="category-chip">{{ app.category }}</span>
               <span class="mono marketplace-port">{{ shortPortText(app) }}</span>
               <span class="marketplace-description">{{ app.capabilities.slice(0, 3).join('、') || app.image }}</span>
               <div class="marketplace-row-actions">
-                <a v-if="instanceUrl(app)" class="btn" :href="instanceUrl(app)" target="_blank" rel="noreferrer"><ExternalLink :size="15" />打开</a>
-                <RouterLink v-if="installed(app)" class="btn" to="/marketplace/instances">实例详情</RouterLink>
-                <button v-else-if="isInstallable(app)" class="btn btn-primary" type="button" @click="requestInstall(app)">
-                  <Download :size="15" />
-                  安装
+                <a v-if="instanceUrl(app)" class="btn btn-small" :href="instanceUrl(app)" target="_blank" rel="noopener noreferrer"><ExternalLink :size="14" />打开</a>
+                <a
+                  v-if="instanceLanUrl(app)"
+                  class="btn btn-small mono"
+                  :href="instanceLanUrl(app)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :title="`内网直连 ${instanceLanTitle(app)}`"
+                >
+                  LAN
+                </a>
+                <RouterLink v-if="installed(app)" class="btn btn-small" to="/marketplace/instances">实例详情</RouterLink>
+                <button v-if="isInstallable(app)" class="btn btn-accent-soft btn-small" type="button" @click="requestInstall(app)">
+                  <Download :size="14" />
+                  {{ installed(app) ? '再安装' : '安装' }}
                 </button>
-                <button v-if="app.custom" class="btn btn-ghost-danger" type="button" @click="deleting = app"><Trash2 :size="15" />删除</button>
+                <RouterLink v-if="app.custom" class="btn btn-small" :to="{ name: app.runtime === 'compose' ? 'ComposeTemplateEdit' : 'AppTemplateEdit', params: { key: app.key } }"><Pencil :size="14" />编辑</RouterLink>
+                <button v-if="app.custom" class="btn btn-small btn-ghost-danger" type="button" @click="deleting = app"><Trash2 :size="14" />删除</button>
               </div>
             </article>
           </div>
@@ -516,7 +580,7 @@ onUnmounted(() => {
           <StateBlock v-if="!loading && !apps.length && !error" title="暂无应用模板" description="当前没有可安装模板。可以创建自定义模板。" :icon="Layers">
             <RouterLink class="btn btn-primary" to="/marketplace/templates/new">自定义模板</RouterLink>
           </StateBlock>
-          <StateBlock v-else-if="apps.length && !filteredApps.length" title="没有匹配的应用" description="调整搜索关键词或分类后再试。" />
+          <StateBlock v-else-if="apps.length && !filteredApps.length" title="没有匹配的应用" description="调整搜索关键词或筛选条件后再试。" />
         </section>
       </div>
 
@@ -546,21 +610,38 @@ onUnmounted(() => {
 
         <section class="side-panel">
           <div class="side-panel-head">
-            <h2>已安装</h2>
-            <span class="count-badge">{{ installedTemplates.length }}</span>
-            <RouterLink class="side-icon-link" to="/marketplace/instances" aria-label="查看应用实例"><PackageSearch :size="18" /></RouterLink>
+            <h2>已托管实例</h2>
+            <span class="count-badge">{{ instances.length }}</span>
+            <RouterLink class="side-icon-link" to="/marketplace/instances" aria-label="查看应用实例"><PackageSearch :size="17" /></RouterLink>
           </div>
-          <div v-if="visibleInstalledTemplates.length" class="installed-list">
-            <article v-for="app in visibleInstalledTemplates" :key="app.key" class="installed-row">
-              <BrandLogo :app-key="app.key" :app-name="app.name" size="tiny" />
+          <div v-if="instances.length" class="installed-list">
+            <article v-for="inst in instances.slice(0, 6)" :key="inst.id" class="installed-row">
+              <BrandLogo :app-key="logoKeyForInstance(inst)" :app-name="inst.name" size="tiny" />
               <div class="installed-copy">
-                <strong>{{ app.name }}</strong>
-                <span>{{ installedInstance(app)?.host_port || shortPortText(app) }}</span>
+                <strong class="text-ellipsis">{{ inst.name }}</strong>
+                <span class="mono text-ellipsis">{{ domainHostForInstance(inst) || portSummaryForInstance(inst) }}</span>
               </div>
-              <span class="running-dot" :class="instanceStatusClass(app)"></span>
-              <span class="installed-status" :class="instanceStatusClass(app)">{{ instanceStatusLabel(app) }}</span>
-              <a v-if="instanceUrl(app)" class="btn mini-button" :href="instanceUrl(app)" target="_blank" rel="noreferrer">打开</a>
-              <RouterLink v-else class="btn mini-button" to="/marketplace/instances">实例</RouterLink>
+              <span class="running-dot" :class="inst.status === 'running' ? 'status-running' : 'status-stopped'"></span>
+              <a
+                v-if="launchUrlForInstance(inst, serverHostFor(inst))"
+                class="btn mini-button"
+                :href="launchUrlForInstance(inst, serverHostFor(inst))!"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                打开
+              </a>
+              <a
+                v-if="domainUrlForInstance(inst) && lanUrlForInstance(inst, serverHostFor(inst))"
+                class="btn mini-button mono"
+                :href="lanUrlForInstance(inst, serverHostFor(inst))!"
+                target="_blank"
+                rel="noopener noreferrer"
+                :title="`内网直连 ${lanAddressLabelForInstance(inst, serverHostFor(inst))}`"
+              >
+                LAN
+              </a>
+              <RouterLink v-else-if="!launchUrlForInstance(inst, serverHostFor(inst))" class="btn mini-button" :to="{ path: '/marketplace/instances', query: { instance: String(inst.id) } }">详情</RouterLink>
             </article>
           </div>
           <div v-else class="side-empty">暂无已安装应用</div>
@@ -569,7 +650,7 @@ onUnmounted(() => {
         <div class="marketplace-stat-grid">
           <div class="marketplace-stat">
             <ShieldCheck :size="22" />
-            <span>已安装</span>
+            <span>应用实例</span>
             <strong>{{ metrics.installed }}</strong>
           </div>
           <div class="marketplace-stat">
@@ -599,6 +680,7 @@ onUnmounted(() => {
       @close="deleting = null"
       @confirm="deleteTemplate"
     />
-    <AppInstallDialog :open="Boolean(installingApp)" :app="installingApp" @close="closeInstallDialog" @installed="handleOperationFinished" @operation-updated="upsertOperation" />
+    <AppInstallDialog :open="Boolean(installingApp && installingApp.runtime === 'docker')" :app="installingApp?.runtime === 'docker' ? installingApp : null" @close="closeInstallDialog" @installed="handleOperationFinished" @operation-updated="upsertOperation" />
+    <ComposeTemplateInstallDialog :open="Boolean(installingApp && installingApp.runtime === 'compose')" :app="installingApp?.runtime === 'compose' ? installingApp : null" @close="closeInstallDialog" @installed="refreshMarketplaceData" />
   </section>
 </template>

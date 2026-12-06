@@ -3,7 +3,7 @@ from urllib.parse import quote
 
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -87,7 +87,7 @@ async def files(
 ):
     target = await _resolve_file_target(session, target_scope)
     if target.is_local:
-        return list_directory(path)
+        return await run_in_threadpool(list_directory, path)
     return await run_in_threadpool(target.remote.list_directory, path)
 
 
@@ -95,7 +95,7 @@ async def files(
 async def read_file(path: str, target_scope: str = Query(..., min_length=1, max_length=2000), session: AsyncSession = Depends(get_session)):
     target = await _resolve_file_target(session, target_scope)
     if target.is_local:
-        return read_text_file(path)
+        return await run_in_threadpool(read_text_file, path)
     return await run_in_threadpool(target.remote.read_text_file, path)
 
 
@@ -107,7 +107,7 @@ async def permissions(
 ):
     target = await _resolve_file_target(session, target_scope)
     if target.is_local:
-        return get_path_permissions(path)
+        return await run_in_threadpool(get_path_permissions, path)
     return await run_in_threadpool(target.remote.get_path_permissions, path)
 
 
@@ -119,7 +119,7 @@ async def chmod(
 ):
     target = await _resolve_file_target(session, target_scope)
     if target.is_local:
-        return chmod_path(payload.path, payload.mode)
+        return await run_in_threadpool(chmod_path, payload.path, payload.mode)
     return await run_in_threadpool(target.remote.chmod_path, payload.path, payload.mode)
 
 
@@ -148,8 +148,15 @@ async def large(
 ):
     target = await _resolve_file_target(session, target_scope)
     if target.is_local:
-        return large_files(path, limit, min_size)
+        return await run_in_threadpool(large_files, path, limit, min_size)
     return await run_in_threadpool(target.remote.large_files, path, limit, min_size)
+
+
+def _local_download_path(path: str):
+    target = resolve_workspace_path(path)
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文件不存在")
+    return target
 
 
 @router.get("/download")
@@ -160,12 +167,14 @@ async def download_file(
 ):
     file_target = await _resolve_file_target(session, target_scope)
     if file_target.is_local:
-        target = resolve_workspace_path(path)
-        if not target.exists() or not target.is_file():
-            from fastapi import HTTPException, status
-
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文件不存在")
+        target = await run_in_threadpool(_local_download_path, path)
         return FileResponse(target, filename=target.name)
+    if hasattr(file_target.remote, "open_download_stream"):
+        filename, size, stream = await run_in_threadpool(file_target.remote.open_download_stream, path)
+        headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"}
+        if size is not None:
+            headers["Content-Length"] = str(size)
+        return StreamingResponse(stream, media_type="application/octet-stream", headers=headers)
     filename, content = await run_in_threadpool(file_target.remote.download_file, path)
     return Response(
         content,
@@ -178,7 +187,7 @@ async def download_file(
 async def write_file(payload: WriteFileRequest, target_scope: str = Query(..., min_length=1, max_length=2000), session: AsyncSession = Depends(get_session)):
     target = await _resolve_file_target(session, target_scope)
     if target.is_local:
-        return write_text_file(payload.path, payload.content)
+        return await run_in_threadpool(write_text_file, payload.path, payload.content)
     return await run_in_threadpool(target.remote.write_text_file, payload.path, payload.content)
 
 
@@ -190,7 +199,7 @@ async def create_dir(
 ):
     target = await _resolve_file_target(session, target_scope)
     if target.is_local:
-        return create_directory(payload.path)
+        return await run_in_threadpool(create_directory, payload.path)
     return await run_in_threadpool(target.remote.create_directory, payload.path)
 
 
@@ -200,14 +209,8 @@ async def upload(path: str = "", file: UploadFile | None = None, target_scope: s
     if file is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请选择文件")
     if target.is_local:
-        return upload_file(path, file.filename or "", file.file)
+        return await run_in_threadpool(upload_file, path, file.filename or "", file.file)
     return await run_in_threadpool(target.remote.upload_file, path, file.filename or "", file.file)
-
-
-async def _ensure_local_file_target(session: AsyncSession, target_scope: str) -> None:
-    target = await _resolve_file_target(session, target_scope)
-    if not target.is_local:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=FILES_TARGET_UNAVAILABLE)
 
 
 async def _resolve_file_target(session: AsyncSession, target_scope: str) -> FileTarget:
@@ -229,7 +232,7 @@ async def delete_file(
 ):
     target = await _resolve_file_target(session, target_scope)
     if target.is_local:
-        return delete_path(payload.path)
+        return await run_in_threadpool(delete_path, payload.path)
     return await run_in_threadpool(target.remote.delete_path, payload.path)
 
 
@@ -241,7 +244,7 @@ async def rename_file(
 ):
     target = await _resolve_file_target(session, target_scope)
     if target.is_local:
-        return rename_path(payload.path, payload.new_name)
+        return await run_in_threadpool(rename_path, payload.path, payload.new_name)
     return await run_in_threadpool(target.remote.rename_path, payload.path, payload.new_name)
 
 
@@ -253,7 +256,7 @@ async def move_file(
 ):
     target = await _resolve_file_target(session, target_scope)
     if target.is_local:
-        return move_path(payload.path, payload.destination)
+        return await run_in_threadpool(move_path, payload.path, payload.destination)
     return await run_in_threadpool(target.remote.move_path, payload.path, payload.destination)
 
 
@@ -265,7 +268,7 @@ async def copy_file(
 ):
     target = await _resolve_file_target(session, target_scope)
     if target.is_local:
-        return copy_path(payload.path, payload.destination)
+        return await run_in_threadpool(copy_path, payload.path, payload.destination)
     return await run_in_threadpool(target.remote.copy_path, payload.path, payload.destination)
 
 
@@ -279,7 +282,7 @@ async def search_files(
 ):
     target = await _resolve_file_target(session, target_scope)
     if target.is_local:
-        return search_paths(q, path, limit)
+        return await run_in_threadpool(search_paths, q, path, limit)
     return await run_in_threadpool(target.remote.search_paths, q, path, limit)
 
 
@@ -291,7 +294,7 @@ async def archive_file(
 ):
     target = await _resolve_file_target(session, target_scope)
     if target.is_local:
-        return create_archive(payload.path)
+        return await run_in_threadpool(create_archive, payload.path)
     return await run_in_threadpool(target.remote.create_archive, payload.path)
 
 
@@ -303,5 +306,5 @@ async def extract_file(
 ):
     target = await _resolve_file_target(session, target_scope)
     if target.is_local:
-        return extract_archive(payload.path)
+        return await run_in_threadpool(extract_archive, payload.path)
     return await run_in_threadpool(target.remote.extract_archive, payload.path)

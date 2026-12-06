@@ -2,7 +2,6 @@
 import { computed, onMounted, ref } from 'vue'
 import { Pause, Play, RefreshCw, ShieldCheck } from 'lucide-vue-next'
 import PageHeader from '@/components/shared/PageHeader.vue'
-import MetricCard from '@/components/shared/MetricCard.vue'
 import StatusBadge from '@/components/shared/StatusBadge.vue'
 import ActionConfirmDialog from '@/components/shared/ActionConfirmDialog.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
@@ -59,18 +58,36 @@ onMounted(load)
 
 <template>
   <section class="page">
-    <PageHeader title="插件" description="管理可扩展能力和 AI 可调用权限。">
-      <button class="btn" :disabled="loading" @click="load()"><RefreshCw :size="17" />刷新</button>
+    <PageHeader title="插件" description="管理可扩展能力、权限声明与调用边界。">
+      <button class="btn btn-small" type="button" :disabled="loading" @click="load()"><RefreshCw :size="15" />刷新</button>
     </PageHeader>
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
     <div v-if="status" class="alert">{{ status }}</div>
-    <StateBlock v-if="loading && !rows.length" title="正在读取插件" description="正在加载插件权限、启用状态和 AI 调用边界。" />
-    <div class="metric-grid metric-grid-compact">
-      <MetricCard label="插件" :value="metrics.total" note="已登记能力" />
-      <MetricCard label="已启用" :value="metrics.enabled" note="可被页面使用" tone="black" />
-      <MetricCard label="AI 可调用" :value="metrics.aiCallable" note="受权限声明约束" tone="orange" />
-      <MetricCard label="入口检查" value="插件" note="订阅和公开入口探测" />
+    <StateBlock v-if="loading && !rows.length" title="正在读取插件" description="正在加载插件权限、启用状态和调用边界。" />
+
+    <div v-if="rows.length" class="sp-pulse-ribbon">
+      <div class="sp-pulse-item">
+        <span class="sp-pulse-k">已登记插件</span>
+        <strong class="mono">{{ metrics.total }}</strong>
+        <span class="sp-pulse-hint">内置与扩展能力</span>
+      </div>
+      <div class="sp-pulse-item">
+        <span class="sp-pulse-k">已启用</span>
+        <strong class="mono">{{ metrics.enabled }} <em>/ {{ metrics.total }}</em></strong>
+        <span class="sp-pulse-hint is-ok">可被控制台调用</span>
+      </div>
+      <div class="sp-pulse-item">
+        <span class="sp-pulse-k">外部可调用</span>
+        <strong class="mono">{{ metrics.aiCallable }}</strong>
+        <span class="sp-pulse-hint">受权限声明约束</span>
+      </div>
+      <RouterLink class="sp-pulse-item" to="/plugins/subscriptions">
+        <span class="sp-pulse-k">订阅入口检查</span>
+        <strong class="mono">→</strong>
+        <span class="sp-pulse-hint">打开入口探测页</span>
+      </RouterLink>
     </div>
+
     <section class="panel">
       <div class="panel-header">
         <h2 class="panel-title">权限治理</h2>
@@ -79,7 +96,7 @@ onMounted(load)
       <div v-if="rows.length" class="object-list">
         <div v-for="row in rows" :key="row.key" class="object-row">
           <div class="object-main">
-            <div class="app-icon"><ShieldCheck :size="20" /></div>
+            <div class="app-icon"><ShieldCheck :size="18" /></div>
             <div class="min-w-0">
               <strong class="object-title">{{ row.name }}</strong>
               <div class="muted mono text-ellipsis">{{ row.key }}</div>
@@ -87,25 +104,26 @@ onMounted(load)
           </div>
           <div class="object-meta">
             <span class="meta-label">版本</span>
-            <strong>{{ row.version }}</strong>
+            <strong class="mono">{{ row.version }}</strong>
           </div>
           <div class="object-meta">
             <span class="meta-label">权限</span>
             <div class="chip-list">
-              <span v-for="permission in row.permissions" :key="permission" class="chip">{{ permission }}</span>
+              <span v-for="permission in row.permissions" :key="permission" class="chip mono">{{ permission }}</span>
               <span v-if="!row.permissions.length" class="muted">未声明权限</span>
             </div>
           </div>
           <div class="object-meta">
             <span class="meta-label">状态</span>
             <div class="toolbar">
-              <StatusBadge :status="row.status" />
-              <StatusBadge :status="row.ai_callable ? 'available' : 'disabled'" :label="pluginState(row)" />
+              <StatusBadge v-if="row.status === 'enabled'" status="enabled" label="已启用" />
+              <StatusBadge v-if="row.status === 'enabled'" :status="row.ai_callable ? 'running' : 'info'" :label="pluginState(row)" />
+              <StatusBadge v-else status="neutral" label="未启用" />
             </div>
           </div>
           <div class="object-actions">
-            <button v-if="row.status !== 'enabled'" class="btn" @click="pending = { row, status: 'enabled' }"><Play :size="16" />启用</button>
-            <button v-else class="btn" @click="pending = { row, status: 'disabled' }"><Pause :size="16" />停用</button>
+            <button v-if="row.status !== 'enabled'" class="btn btn-small" type="button" @click="pending = { row, status: 'enabled' }"><Play :size="14" />启用</button>
+            <button v-else class="btn btn-small" type="button" @click="pending = { row, status: 'disabled' }"><Pause :size="14" />停用</button>
           </div>
         </div>
       </div>

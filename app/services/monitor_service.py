@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import platform
+import time
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ from app.services.docker_service import docker_summary, list_containers
 from app.services.runner_service import RunnerResult
 
 
-def system_snapshot() -> dict[str, Any]:
+def system_snapshot(*, cpu_interval: float | None = 0.2) -> dict[str, Any]:
     memory = psutil.virtual_memory()
     disk = psutil.disk_usage("/")
     net = psutil.net_io_counters()
@@ -24,7 +25,7 @@ def system_snapshot() -> dict[str, Any]:
         "hostname": platform.node() or "localhost",
         "os": f"{platform.system()} {platform.release()}".strip(),
         "arch": platform.machine(),
-        "cpu_percent": psutil.cpu_percent(interval=0.2),
+        "cpu_percent": psutil.cpu_percent(interval=cpu_interval),
         "cpu_count": psutil.cpu_count() or 0,
         "load": [round(value, 2) for value in load],
         "memory": {
@@ -45,22 +46,47 @@ def system_snapshot() -> dict[str, Any]:
     }
 
 
-def monitoring_payload(*, include_container_stats: bool = True) -> dict[str, Any]:
-    containers = list_containers(all_containers=True, include_stats=include_container_stats)
-    top_containers = sorted(
+def _top_containers(containers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(
         containers,
         key=lambda item: item.get("stats", {}).get("memory_usage") or 0,
         reverse=True,
     )[:8]
+
+
+def monitoring_payload(*, include_container_stats: bool = True) -> dict[str, Any]:
+    psutil.cpu_percent(interval=None)
+    started = time.monotonic()
+    containers = list_containers(all_containers=True, include_stats=include_container_stats)
+    docker = docker_summary()
+    temperatures = temperature_sensors()
+    power = power_status()
+    disks = disk_health()
+    host_proc = Path(settings.host_proc_dir) if settings.host_proc_dir else None
+    if host_proc and host_proc.exists():
+        top_processes, services = _scan_host_proc(host_proc, limit=8)
+    else:
+        top_processes = process_rankings()
+        services = []
+    elapsed = time.monotonic() - started
+    cpu_interval = None if elapsed >= 0.05 else max(0.01, 0.05 - elapsed)
     return {
-        "system": system_snapshot(),
-        "docker": docker_summary(),
-        "temperatures": temperature_sensors(),
-        "power": power_status(),
-        "disks": disk_health(),
-        "services": service_statuses(),
-        "top_containers": top_containers,
-        "top_processes": process_rankings(),
+        "system": system_snapshot(cpu_interval=cpu_interval),
+        "docker": docker,
+        "temperatures": temperatures,
+        "power": power,
+        "disks": disks,
+        "services": services,
+        "top_containers": _top_containers(containers),
+        "top_processes": top_processes,
+        "alerts": build_alerts(containers),
+    }
+
+
+def container_stats_payload() -> dict[str, Any]:
+    containers = list_containers(all_containers=True, include_stats=True)
+    return {
+        "top_containers": _top_containers(containers),
         "alerts": build_alerts(containers),
     }
 
@@ -149,29 +175,71 @@ def process_rankings(limit: int = 8) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda item: (item["memory_percent"], item["cpu_percent"]), reverse=True)[:limit]
 
 
-def host_process_rankings(proc_dir: Path, limit: int) -> list[dict[str, Any]]:
-    memory_total = host_memory_total(proc_dir)
-    rows: list[dict[str, Any]] = []
+def _scan_host_proc(
+    proc_dir: Path,
+    *,
+    limit: int = 8,
+    include_processes: bool = True,
+    include_services: bool = True,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    memory_total = host_memory_total(proc_dir) if include_processes else 0
+    process_rows: list[dict[str, Any]] = []
+    service_processes: list[tuple[int, str, str]] = []
     for item in proc_dir.iterdir():
         if not item.name.isdigit():
             continue
-        status_path = item / "status"
-        try:
-            status_data = parse_proc_status(status_path)
-            rss = int(status_data.get("VmRSS", "0").split()[0]) * 1024 if status_data.get("VmRSS") else 0
-            rows.append(
-                {
-                    "pid": int(item.name),
-                    "name": status_data.get("Name") or "--",
-                    "user": status_data.get("Uid", "--").split()[0],
-                    "status": status_data.get("State", "--").split()[0],
-                    "cpu_percent": 0,
-                    "memory_percent": round((rss / memory_total) * 100, 2) if memory_total else 0,
-                }
-            )
-        except (OSError, ValueError):
-            continue
-    return sorted(rows, key=lambda row: row["memory_percent"], reverse=True)[:limit]
+        pid = int(item.name)
+        if include_processes:
+            try:
+                status_data = parse_proc_status(item / "status")
+                rss = int(status_data.get("VmRSS", "0").split()[0]) * 1024 if status_data.get("VmRSS") else 0
+                process_rows.append(
+                    {
+                        "pid": pid,
+                        "name": status_data.get("Name") or "--",
+                        "user": status_data.get("Uid", "--").split()[0],
+                        "status": status_data.get("State", "--").split()[0],
+                        "cpu_percent": 0,
+                        "memory_percent": round((rss / memory_total) * 100, 2) if memory_total else 0,
+                    }
+                )
+            except (OSError, ValueError):
+                pass
+        if include_services:
+            comm = _read_text(item / "comm") or ""
+            cmdline = (_read_text(item / "cmdline") or "").replace("\x00", " ")
+            service_processes.append((pid, comm, cmdline))
+
+    ranked = sorted(process_rows, key=lambda row: row["memory_percent"], reverse=True)[:limit] if include_processes else []
+    if not include_services:
+        return ranked, []
+    targets = {
+        "Docker": ("dockerd",),
+        "SSH": ("sshd",),
+        "Cron": ("cron", "crond"),
+        "Journal": ("systemd-journald",),
+    }
+    services = []
+    for name, patterns in targets.items():
+        matches = [
+            {"pid": pid, "name": comm}
+            for pid, comm, cmdline in service_processes
+            if any(pattern in comm or pattern in cmdline for pattern in patterns)
+        ]
+        services.append(
+            {
+                "name": name,
+                "status": "running" if matches else "missing",
+                "processes": matches[:5],
+                "count": len(matches),
+            }
+        )
+    return ranked, services
+
+
+def host_process_rankings(proc_dir: Path, limit: int) -> list[dict[str, Any]]:
+    ranked, _ = _scan_host_proc(proc_dir, limit=limit, include_processes=True, include_services=False)
+    return ranked
 
 
 def host_memory_total(proc_dir: Path) -> int:
@@ -197,15 +265,7 @@ def parse_proc_status(path: Path) -> dict[str, str]:
 def build_alerts(containers: list[dict[str, Any]]) -> list[dict[str, str]]:
     alerts: list[dict[str, str]] = []
     for container in containers:
-        if container["status"] not in {"running", "created"}:
-            alerts.append(
-                {
-                    "level": "warning",
-                    "title": f"{container['name']} 未运行",
-                    "message": f"当前状态：{container['status']}",
-                }
-            )
-        if container.get("health") == "unhealthy":
+        if container["status"] == "running" and container.get("health") == "unhealthy":
             alerts.append(
                 {
                     "level": "critical",
@@ -313,39 +373,8 @@ def service_statuses() -> list[dict[str, Any]]:
     host_proc = Path(settings.host_proc_dir) if settings.host_proc_dir else None
     if host_proc is None or not host_proc.exists():
         return []
-    processes: list[tuple[int, str, str]] = []
-    for item in host_proc.iterdir():
-        if not item.name.isdigit():
-            continue
-        try:
-            pid = int(item.name)
-            comm = _read_text(item / "comm") or ""
-            cmdline = (_read_text(item / "cmdline") or "").replace("\x00", " ")
-            processes.append((pid, comm, cmdline))
-        except ValueError:
-            continue
-    targets = {
-        "Docker": ("dockerd",),
-        "SSH": ("sshd",),
-        "Cron": ("cron", "crond"),
-        "Journal": ("systemd-journald",),
-    }
-    rows = []
-    for name, patterns in targets.items():
-        matches = [
-            {"pid": pid, "name": comm}
-            for pid, comm, cmdline in processes
-            if any(pattern in comm or pattern in cmdline for pattern in patterns)
-        ]
-        rows.append(
-            {
-                "name": name,
-                "status": "running" if matches else "missing",
-                "processes": matches[:5],
-                "count": len(matches),
-            }
-        )
-    return rows
+    _, services = _scan_host_proc(host_proc, include_processes=False, include_services=True)
+    return services
 
 
 def _read_text(path: Path) -> str | None:

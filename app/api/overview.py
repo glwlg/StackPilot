@@ -8,7 +8,6 @@ from starlette.concurrency import run_in_threadpool
 from app.core.database import get_session
 from app.core.deps import get_current_user
 from app.models import AppInstance, Server, User
-from app.services.docker_service import docker_summary
 from app.services.monitor_service import monitoring_payload, remote_monitoring_payload
 from app.services.runner_service import RunnerService, is_local_server
 from app.services.target_service import capabilities_for_servers, capability_status, resolve_target_context, resolve_target_scope
@@ -58,7 +57,7 @@ async def overview(
             }
             for server in servers
         ],
-        "target_context": await resolve_target_context(session, target_scope),
+        "target_context": await resolve_target_context(session, target_scope, resolution=resolution),
     }
     return payload
 
@@ -70,8 +69,7 @@ async def _overview_runtime_payload(session: AsyncSession, servers: list[Server]
     target = servers[0]
     if is_local_server(target):
         monitoring = await run_in_threadpool(monitoring_payload, include_container_stats=False)
-        docker = await run_in_threadpool(docker_summary)
-        return monitoring, docker
+        return monitoring, monitoring["docker"]
     capabilities = await capabilities_for_servers(session, [target.id])
     if capability_status(capabilities.get(target.id, {}), "metrics") not in {"available", "ready"}:
         raise HTTPException(
@@ -124,6 +122,7 @@ def serialize_app(app: AppInstance) -> dict:
         "name": app.name,
         "status": app.status,
         "url": app.url,
+        "access_url": app.access_url,
         "compose_project": app.compose_project,
         "host_port": app.host_port,
     }

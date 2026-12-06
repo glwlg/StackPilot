@@ -1,0 +1,27 @@
+<section class="snake-section" id="snake" aria-labelledby="snake-title">
+  <div class="snake-intro">
+    <span class="snake-eyebrow">TAKE A BREAK</span>
+    <h2 id="snake-title">A little game of snake.</h2>
+    <p>Collect the dots, grow your snake, and see how far you can go.</p>
+    <p class="snake-help">Use the arrow keys, WASD, swipe, or the controls below.</p>
+  </div>
+  <div class="snake-card">
+    <div class="snake-card-top">
+      <div><span>Score</span><strong id="snake-score">0</strong></div>
+      <div><span>Best</span><strong id="snake-best">0</strong></div>
+      <button id="snake-start" type="button">Start game</button>
+    </div>
+    <div class="snake-board">
+      <canvas id="snake-canvas" width="540" height="540" aria-label="Snake game board"></canvas>
+      <div class="snake-message" id="snake-message" role="status">Ready when you are</div>
+    </div>
+    <div class="snake-controls" aria-label="Direction controls">
+      <button type="button" data-snake-direction="up" aria-label="Up">↑</button>
+      <button type="button" data-snake-direction="left" aria-label="Left">←</button>
+      <button type="button" data-snake-direction="down" aria-label="Down">↓</button>
+      <button type="button" data-snake-direction="right" aria-label="Right">→</button>
+    </div>
+  </div>
+</section>
+<link rel="stylesheet" href="/assets/snake.css">
+<script defer src="/assets/snake.js"></script>

@@ -168,20 +168,21 @@ async def resolve_target_context(
     *,
     required_capability: str | None = None,
     allow_multi: bool = True,
+    resolution: TargetResolution | None = None,
 ) -> dict[str, Any]:
-    resolution = await resolve_target_scope(session, raw, allow_multi=allow_multi)
-    capabilities = await capabilities_for_servers(session, resolution.server_ids)
+    resolved = resolution or await resolve_target_scope(session, raw, allow_multi=allow_multi)
+    capabilities = await capabilities_for_servers(session, resolved.server_ids)
     missing = []
     if required_capability:
         missing = [
             server
-            for server in resolution.servers
+            for server in resolved.servers
             if capability_status(capabilities.get(server.id, {}), required_capability) not in {"available", "ready"}
         ]
     return {
-        "scope": resolution.scope.to_payload(),
-        "mode": "single" if resolution.is_single else "multi",
-        "servers": [serialize_server(server) for server in resolution.servers],
+        "scope": resolved.scope.to_payload(),
+        "mode": "single" if resolved.is_single else "multi",
+        "servers": [serialize_server(server) for server in resolved.servers],
         "capabilities": {
             str(server_id): [serialize_capability(item) for item in sorted(rows.values(), key=lambda row: row.key)]
             for server_id, rows in capabilities.items()

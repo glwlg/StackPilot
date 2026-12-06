@@ -15,9 +15,11 @@ import paramiko
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.models import Server, ServerCredential
+from app.services.ssh_client import host_key_fingerprint, load_private_key
 
 
 ENCRYPTION_VERSION = "sp1"
@@ -78,20 +80,55 @@ async def read_server_private_key(session: AsyncSession, server_id: int) -> str:
     return decrypt_secret(record.encrypted_private_key)
 
 
+def server_public_key(record: ServerCredential) -> dict[str, str]:
+    private_key = decrypt_secret(record.encrypted_private_key)
+    key = load_private_key(
+        private_key,
+        password_required_factory=lambda _exc: HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="SSH 私钥受口令保护，无法读取公钥",
+        ),
+        error_factory=lambda _errors: HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="保存的 SSH 私钥格式不受支持，无法读取公钥",
+        ),
+    )
+
+    return {
+        "username": record.username,
+        "public_key": f"{key.get_name()} {key.get_base64()} stackpilot-vps",
+        "fingerprint": host_key_fingerprint(key),
+    }
+
+
 async def confirm_server_host_key(
     session: AsyncSession,
     server_id: int,
     *,
     fingerprint: str,
+    previous_fingerprint: str | None = None,
 ) -> ServerCredential:
     record = await get_server_credential(session, server_id)
     assert record is not None
     normalized = fingerprint.strip()
     if not normalized:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="主机指纹不能为空")
-    if not record.host_key_fingerprint:
+    if previous_fingerprint is not None:
+        server = await session.get(Server, server_id)
+        if server is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标服务器不存在")
+        actual = await run_in_threadpool(collect_server_host_key_fingerprint, server)
+        if not hmac.compare_digest(actual, normalized):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="服务器主机指纹已变化，请重新检测后再确认")
+        await session.refresh(record)
+        if not hmac.compare_digest(record.host_key_fingerprint or "", previous_fingerprint.strip()):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="已保存的主机指纹已更新，请重新检测后再确认")
+        record.host_key_fingerprint = normalized
+    elif record.host_key_status == "fingerprint_mismatch":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="主机指纹不一致，请重新检测后确认更新")
+    elif not record.host_key_fingerprint:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="目标服务器没有待确认的主机指纹")
-    if not hmac.compare_digest(record.host_key_fingerprint, normalized):
+    elif not hmac.compare_digest(record.host_key_fingerprint, normalized):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="主机指纹不匹配，请重新检测后再确认")
     record.host_key_status = "trusted"
     record.status = "available"
@@ -128,8 +165,7 @@ def collect_server_host_key_fingerprint(server: Server, *, timeout: float = 8.0)
             transport.close()
         elif sock is not None:
             sock.close()
-    digest = hashlib.sha256(key.asbytes()).digest()
-    return "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
+    return host_key_fingerprint(key)
 
 
 def serialize_credential_status(record: ServerCredential | None) -> dict[str, object]:

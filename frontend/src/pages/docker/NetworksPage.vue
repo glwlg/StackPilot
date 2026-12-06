@@ -7,7 +7,9 @@ import StatusBadge from '@/components/shared/StatusBadge.vue'
 import StateBlock from '@/components/shared/StateBlock.vue'
 import DataTable from '@/components/shared/DataTable.vue'
 import DetailDrawer from '@/components/shared/DetailDrawer.vue'
+import WorkspaceTabs from '@/components/shared/WorkspaceTabs.vue'
 import TargetCapabilityGate from '@/components/target/TargetCapabilityGate.vue'
+import { DOCKER_WORKSPACE_TABS } from '@/data/workspaceTabs'
 import { formatError } from '@/services/api'
 import { stackpilotApi } from '@/services/stackpilot'
 import { useTargetStore } from '@/stores/target'
@@ -145,36 +147,31 @@ watch(() => target.scopeQuery, () => load())
 <template>
   <section class="page">
     <PageHeader title="网络" description="查看 Docker 网络、驱动和连接容器数量。">
-      <button class="btn" :disabled="loading" @click="load()"><RefreshCw :size="17" />刷新</button>
+      <button class="btn" :disabled="loading" @click="load()"><RefreshCw :size="16" aria-hidden="true" />刷新</button>
     </PageHeader>
+    <WorkspaceTabs :items="DOCKER_WORKSPACE_TABS" aria-label="Docker 工作区" />
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
     <div v-if="status" class="alert">{{ status }}</div>
     <TargetCapabilityGate capability="docker" single>
     <section class="panel">
       <StateBlock v-if="loading && !rows.length" title="正在读取网络" description="正在扫描 Docker 网络和连接容器。" />
       <div v-if="rows.length" class="panel-header">
-        <h2 class="panel-title">网络列表</h2>
         <div class="toolbar">
+          <h2 class="panel-title">网络列表</h2>
+          <span class="muted">仅未连接且非系统网络可删除</span>
+        </div>
+        <div class="toolbar">
+          <button class="btn btn-small" type="button" :disabled="!removableRows.length || deleting" @click="toggleAllRemovable">
+            {{ allRemovableSelected ? '取消全选' : `全选可删除 (${removableRows.length})` }}
+          </button>
           <span class="muted">已选 {{ selectedNetworkRows.length }} 个</span>
-          <button class="btn btn-ghost-danger" type="button" :disabled="!selectedNetworkRows.length || deleting" @click="pendingBatchDelete = true">
-            <Trash2 :size="16" />
+          <button class="btn btn-small btn-ghost-danger" type="button" :disabled="!selectedNetworkRows.length || deleting" @click="pendingBatchDelete = true">
+            <Trash2 :size="14" />
             批量删除
           </button>
         </div>
       </div>
       <DataTable v-if="rows.length" :columns="['', '名称', '状态', '归属', '驱动', '连接容器', '操作']">
-        <tr>
-          <td>
-            <input
-              type="checkbox"
-              aria-label="选择全部可删除网络"
-              :checked="allRemovableSelected"
-              :disabled="!removableRows.length || deleting"
-              @change="toggleAllRemovable"
-            />
-          </td>
-          <td colspan="6" class="muted">仅当前未连接且非系统网络可删除。</td>
-        </tr>
         <tr v-for="row in rows" :key="row.id">
           <td>
             <input
@@ -185,28 +182,36 @@ watch(() => target.scopeQuery, () => load())
               @change="toggleNetworkSelection(row)"
             />
           </td>
-          <td><span class="mono cell-strong text-ellipsis">{{ row.name }}</span></td>
-          <td><StatusBadge :status="row.containers > 0 ? 'running' : 'available'" :label="row.containers > 0 ? '使用中' : '当前未连接'" /></td>
-          <td><span class="text-ellipsis">{{ networkOwner(row) }}</span></td>
-          <td>{{ row.driver }} / {{ row.scope }}</td>
+          <td><span class="mono cell-strong text-ellipsis network-name-cell" :title="row.name">{{ row.name }}</span></td>
+          <td><StatusBadge :status="row.containers > 0 ? 'running' : 'disconnected'" :label="row.containers > 0 ? '使用中' : '当前未连接'" /></td>
+          <td><span class="text-ellipsis network-owner-cell" :title="networkOwner(row)">{{ networkOwner(row) }}</span></td>
+          <td class="mono nowrap-cell">{{ row.driver }} / {{ row.scope }}</td>
           <td>
-            <div v-if="row.container_rows.length" class="chip-list">
+            <div v-if="row.container_rows.length" class="chip-list network-chip-list">
               <RouterLink
-                v-for="container in row.container_rows"
+                v-for="container in row.container_rows.slice(0, 3)"
                 :key="`${row.id}:${container.id}`"
-                class="chip"
+                class="chip mono"
                 :to="`/docker/containers/${container.id}`"
               >
                 {{ container.name || container.id.slice(0, 12) }}
               </RouterLink>
+              <button
+                v-if="row.container_rows.length > 3"
+                class="chip chip-button mono"
+                type="button"
+                @click="selected = row"
+              >
+                +{{ row.container_rows.length - 3 }} 更多
+              </button>
             </div>
             <span v-else class="muted">无当前连接</span>
           </td>
           <td>
-            <div class="toolbar">
-              <button class="btn" type="button" @click="selected = row">查看影响</button>
-              <button class="btn btn-ghost-danger" type="button" :disabled="!row.removable || deleting" @click="openDeleteDialog(row)">
-                <Trash2 :size="16" />
+            <div class="toolbar nowrap-actions">
+              <button class="btn btn-small" type="button" @click="selected = row">查看影响</button>
+              <button class="btn btn-small btn-ghost-danger" type="button" :disabled="!row.removable || deleting" @click="openDeleteDialog(row)">
+                <Trash2 :size="14" />
                 删除
               </button>
             </div>
@@ -222,7 +227,7 @@ watch(() => target.scopeQuery, () => load())
       @close="selected = null"
     >
       <template #meta>
-        <StatusBadge v-if="selected" :status="selected.containers > 0 ? 'running' : 'available'" :label="selected.containers > 0 ? '使用中' : '当前未连接'" />
+        <StatusBadge v-if="selected" :status="selected.containers > 0 ? 'running' : 'disconnected'" :label="selected.containers > 0 ? '使用中' : '当前未连接'" />
         <span v-if="selected" class="chip">{{ networkOwner(selected) }}</span>
         <span v-if="selected" class="chip mono">{{ selected.short_id }}</span>
       </template>
